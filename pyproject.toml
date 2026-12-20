@@ -1,0 +1,35 @@
+[project]
+name = "clutch"
+version = "0.1.0"
+description = "RL agent for NBA end-of-game strategy (last 2 minutes, close games)"
+requires-python = ">=3.11"
+dependencies = [
+    "nba_api>=1.10",
+    "pandas>=2.2",
+    "pyarrow>=15",
+    "psycopg[binary]>=3.1",
+    "sqlalchemy>=2.0",
+    "python-dotenv>=1.0",
+    "tqdm>=4.66",
+]
+
+[project.optional-dependencies]
+azure = ["azure-storage-blob>=12.19", "azure-identity>=1.15"]
+dev = ["pytest>=8", "ruff>=0.5"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["data: tests that need the downloaded raw data (skipped if absent)"]
+
+[tool.ruff]
+line-length = 110
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]

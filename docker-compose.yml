@@ -1,0 +1,21 @@
+# Local development database. Same schema as the Azure PostgreSQL Flexible Server.
+#   docker compose up -d
+services:
+  db:
+    image: postgres:16
+    container_name: nba-clutch-db
+    environment:
+      POSTGRES_USER: clutch
+      POSTGRES_PASSWORD: clutch
+      POSTGRES_DB: clutch
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U clutch"]
+      interval: 5s
+      retries: 10
+
+volumes:
+  pgdata:
