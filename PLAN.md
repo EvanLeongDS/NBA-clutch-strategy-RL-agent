@@ -53,7 +53,7 @@ nba-clutch-rl/
 
 | Endpoint (`nba_api`) | Purpose |
 |---|---|
-| `LeagueGameFinder` | Game IDs for the 5 most recent completed seasons (2021-22 → 2025-26), regular season + playoffs (flagged by `season_type`) |
+| `LeagueGameFinder` | Game IDs for 10 seasons (2016-17 → 2025-26), regular season + playoffs (flagged by `season_type`) |
 | `PlayByPlayV3` | Event-level PBP: clock, score, action type, player, description |
 | `ShotChartDetail` | Shot x/y, distance and zone. Not needed for Phase 1, but pull it now while you're already ingesting |
 | `GameRotation` | Who was on the floor when. Needed for player-level features in Phase 2 |
@@ -169,7 +169,7 @@ For an intentional foul: use ~2 seconds, then the opponent shoots 2 FTs (league 
    - **Calibration by bucket** (time × margin × possession). An overall match can hide large errors in specific buckets. Plot predicted vs. actual with 95% CIs.
    - **Brier score** and log loss against a baseline (e.g. a logistic regression win-probability model on time and margin).
    - Distributions of simulated vs. real points per possession, possession length, and FT trips.
-3. **Hold out** the most recent season: build the rates on 4 seasons and validate on the 5th.
+3. **Hold out** the most recent season: build the rates on the 9 earlier seasons (recency-weighted, half-life 3 seasons) and validate on 2025-26. Screen out games whose play-by-play fails quality checks, and the 2020 bubble (no home court), before fitting. Once the gate passes, refit with the holdout included for use on future games.
 
 If it fails, the usual culprits are the possession-length distribution, missing and-ones and 3-point fouls, or the offensive rebound rate on intentional-foul misses.
 
@@ -327,15 +327,15 @@ State in the README which option you chose and why.
 
 ## 8. Timeline
 
-| Week | Focus | Exit criterion |
-|---|---|---|
-| 1 | Setup, ingestion, possession parsing, SQL rates, Azure Postgres + Blob | Reconstructed final scores match the box score for 100% of games; labeler precision ≥ 90% |
-| 2 | Tabular simulator, validation, value iteration, Q-learning | Win rate within 2 pp overall and calibrated by bucket on the held-out season; Q-learning converges to VI |
-| 3 | Evaluation, Warriors case study, dashboard on Container Apps, README/RESULTS | Dashboard live on Azure; CI green |
-| 4 | Feature engineering (shot charts, rotations, player rates), learned outcome models | Outcome models beat league-average baselines on held-out log loss |
-| 5 | Simulator v2 + validation, Gymnasium env | Passes the same validation gate as v1 |
-| 6 | DQN + Azure ML training/sweeps | Passes the validation ladder (§7.7) |
-| 7 | Phase 2 results, dashboard v2, write-up | Results page updated |
+| Week | Focus | Exit criterion | Status |
+|---|---|---|---|
+| 1 | Setup, ingestion, possession parsing, SQL rates, Azure Postgres + Blob | Reconstructed final scores match the box score for 100% of games; labeler precision ≥ 90% | Done, except the label audit (sample drawn, not yet labeled) |
+| 2 | Tabular simulator, validation, value iteration, Q-learning | Win rate within 2 pp overall and calibrated by bucket on the held-out season; Q-learning converges to VI | Done: gate passes on 2025-26 (−1.5 pp); see README |
+| 3 | Evaluation, Warriors case study, dashboard on Container Apps, README/RESULTS | Dashboard live on Azure; CI green | |
+| 4 | Feature engineering (shot charts, rotations, player rates), learned outcome models | Outcome models beat league-average baselines on held-out log loss | |
+| 5 | Simulator v2 + validation, Gymnasium env | Passes the same validation gate as v1 | |
+| 6 | DQN + Azure ML training/sweeps | Passes the validation ladder (§7.7) | |
+| 7 | Phase 2 results, dashboard v2, write-up | Results page updated | |
 
 **Schedule risk:** possession parsing (§1.3) is where projects like this slip. If week 1 runs over, cut dbt, timeouts and minimax, not validation.
 

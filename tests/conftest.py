@@ -46,7 +46,7 @@ class GameBuilder:
     def ft(self, team, clock, n, of, made=True, kind="", period=4):
         sub = f"Free Throw {kind + ' ' if kind else ''}{n} of {of}"
         return self._add(period, clock, team, "Free Throw", sub,
-                         ("" if made else "MISS ") + f"X {sub}")
+                         f"X {sub} (1 PTS)" if made else f"MISS X {sub}")
 
     def reb(self, team, clock, team_event=False, period=4):
         return self._add(period, clock, team, "Rebound", "Unknown", "X REBOUND",

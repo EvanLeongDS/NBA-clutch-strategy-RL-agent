@@ -90,6 +90,7 @@ def load_all() -> None:
         copy_df(conn, player_season_df(), "raw.player_season")
         copy_df(conn, pd.read_parquet(p / "possessions.parquet"), "staging.possessions")
         copy_df(conn, pd.read_parquet(p / "events.parquet"), "staging.events")
+        copy_df(conn, pd.read_parquet(p / "dq.parquet"), "staging.game_dq")
         conn.execute("ANALYZE")
         conn.commit()
     build_marts()

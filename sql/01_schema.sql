@@ -21,6 +21,7 @@ CREATE TABLE raw.games (
     away_pts      int NOT NULL,
     home_win      boolean NOT NULL,
     bubble        boolean NOT NULL,   -- 2019-20 Orlando restart: neutral site, no fans
+    neutral_site  boolean NOT NULL,   -- Paris / Mexico City / NBA Cup knockouts (and the bubble)
     has_pbp       boolean NOT NULL
 );
 
@@ -115,6 +116,22 @@ CREATE TABLE staging.possessions (
     off_timeouts              int NOT NULL,
     def_timeouts              int NOT NULL,
     PRIMARY KEY (game_id, poss_num)
+);
+
+-- Per-game parser diagnostics (from the parse step), used to screen outlier games.
+DROP TABLE IF EXISTS staging.game_dq CASCADE;
+CREATE TABLE staging.game_dq (
+    game_id              text PRIMARY KEY,
+    n_events             int NOT NULL,
+    n_possessions        int NOT NULL,
+    inferred_boundaries  int NOT NULL,
+    clock_backwards      int NOT NULL,
+    ftg_marker_checked   int NOT NULL,
+    ftg_marker_mismatch  int NOT NULL,
+    pts_home_events      int NOT NULL,
+    pts_away_events      int NOT NULL,
+    final_home_feed      int,
+    final_away_feed      int
 );
 
 CREATE INDEX ON staging.events (game_id, period, clock);

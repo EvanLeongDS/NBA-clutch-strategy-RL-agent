@@ -1,0 +1,291 @@
+"""Exact end-of-game model, solved by backward induction.
+
+State  (t, m, p, fs, fo)
+  t   whole seconds left, 0..120
+  m   score margin from the agent's ("self") perspective, clipped to -15..15
+  p   who has the ball: 0 = self, 1 = opponent
+  fs  self has a foul to give (0/1); fo = opponent has a foul to give
+
+At the start of each possession the defense chooses first (intentional foul or
+defend); if it defends, the offense chooses one of:
+  shoot2 / shoot3   shoot at a normal pace
+  hold2 / hold3     run the clock first (shot clock off: shoot in the last
+                    seconds; shot clock on: use ~18-24s), then shoot. Held
+                    shots come late in the clock and use their own (lower)
+                    make and foul rates
+  run_out           dribble out the clock (only when the shot clock is off)
+
+When the defense defends without a foul to give, it may still commit a
+non-shooting foul before any shot (reaching, a late foul by a trailing team).
+That happens at an empirical rate p_inc(t, margin), for coaches and the agent
+alike, and sends the offense to the line.
+
+Every event takes at least one second, so t strictly decreases and one pass
+from t = 1 up to t = 120 is exact. The opponent always follows the empirical
+coach policy; the agent follows `off_rule` / `def_rule`:
+  offense: optimal | coach | shoot2 | shoot3 | random
+  defense: optimal | coach | never | random
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from itertools import product
+
+import numpy as np
+
+T, M = 120, 15
+NM = 2 * M + 1
+MARGINS = np.arange(-M, M + 1)
+OFF_ACTIONS = ("shoot2", "shoot3", "hold2", "hold3", "run_out")
+DEF_ACTIONS = ("defend", "foul")
+SHOT_BUCKETS = ("gt24", "5_24", "le5")
+TEMPOS = ("normal", "late")   # late = the shot ending a hold
+SIDE_IDX = np.sign(MARGINS) + 1   # 0 trailing, 1 tied, 2 leading (offense's margin)
+
+# shift tables: _IDX[k + 6][i] = index of margin m_i + k (clipped)
+_IDX = {k: np.clip(np.arange(NM) + k, 0, NM - 1) for k in range(-6, 7)}
+
+# next-state index arrays over the (p, fs, fo) axes, for each current (p, fs, fo)
+_P, _FS, _FO = np.meshgrid([0, 1], [0, 1], [0, 1], indexing="ij")
+_FLIP = (1 - _P, _FS, _FO)
+_SAME = (_P, _FS, _FO)
+# "z": the current defense has just used its foul to give (shooting foul etc.)
+_FS_Z = np.where(_P == 1, 0, _FS)
+_FO_Z = np.where(_P == 0, 0, _FO)
+_SAME_Z = (_P, _FS_Z, _FO_Z)
+_FLIP_Z = (1 - _P, _FS_Z, _FO_Z)
+_FD = np.where(_P == 0, _FO, _FS)  # defense's foul-to-give, per state
+
+
+def shot_bucket(t: int) -> str:
+    return "gt24" if t > 24 else ("5_24" if t > 5 else "le5")
+
+
+def by_offense_margin(x: np.ndarray) -> np.ndarray:
+    """Map a per-offense-margin array [NM] onto state shape (NM, 2, 2, 2)."""
+    out = np.empty((NM, 2, 2, 2))
+    out[:, 0] = x[:, None, None]          # self on offense: m_off = m
+    out[:, 1] = x[::-1][:, None, None]    # opponent on offense: m_off = -m
+    return out
+
+
+def _per_margin(x) -> np.ndarray:
+    """A rate given as a scalar, by side [trailing, tied, leading], or per margin -> array[NM]."""
+    x = np.atleast_1d(np.asarray(x, float))
+    if x.size == 1:
+        return np.full(NM, x[0])
+    if x.size == 3:
+        return x[SIDE_IDX]
+    assert x.size == NM, x.size
+    return x
+
+
+def _tempo_rates(d: dict) -> dict:
+    """{v: {tempo: {bucket: rate}}}; older files without tempo use one rate for both."""
+    return {int(v): (b if "normal" in b else {"normal": b, "late": b}) for v, b in d.items()}
+
+
+@dataclass
+class Params:
+    fg: dict             # {v: {tempo: {bucket: make rate of an unfouled shot}}}
+    shooting_foul: dict  # {v: {tempo: {bucket: P(shooting foul on the attempt)}}}
+    and1: dict
+    ft_pct: float
+    ft_pct_int: float
+    oreb: dict
+    p_to: dict           # {sc_off: array[NM] turnover rate by offense margin}
+    dur_norm: dict       # {v: {sc_off: pmf over d=0..24}}
+    dur_hold_on: np.ndarray
+    hold_off_u: np.ndarray
+    dur_to: np.ndarray
+    dur_foul: np.ndarray
+    policy_off: np.ndarray  # [t, m_off index, action]
+    policy_def: np.ndarray  # [t, m_off index, fd]
+    ot_win: float
+    p_inc: np.ndarray       # [t, m_off index] incidental pre-shot foul rate (defense has no ftg)
+    dur_inc: np.ndarray     # pmf of seconds to that foul
+
+    @classmethod
+    def from_dict(cls, d: dict) -> Params:
+        return cls(
+            fg=_tempo_rates(d["fg"]),
+            shooting_foul=_tempo_rates(d["shooting_foul"]),
+            and1={int(v): x for v, x in d["and1"].items()},
+            ft_pct=d["ft_pct"], ft_pct_int=d["ft_pct_intentional"],
+            oreb={int(v): x for v, x in d["oreb"].items()},
+            p_to={k == "True": _per_margin(x) for k, x in d["p_turnover"].items()},
+            dur_norm={int(v): {k == "True": np.array(x) for k, x in b.items()}
+                      for v, b in d["dur_norm"].items()},
+            dur_hold_on=np.array(d["dur_hold_on"]), hold_off_u=np.array(d["hold_off_u"]),
+            dur_to=np.array(d["dur_turnover"]), dur_foul=np.array(d["dur_foul"]),
+            policy_off=np.array(d["policy_off"]), policy_def=np.array(d["policy_def"]),
+            ot_win=d.get("ot_win", 0.5),
+            p_inc=np.array(d["p_inc_foul"]) if "p_inc_foul" in d else np.zeros((T + 1, NM)),
+            dur_inc=np.array(d["dur_inc_foul"]) if "dur_inc_foul" in d else np.array([0.0, 1.0]),
+        )
+
+
+def _shift(arr: np.ndarray, k: int) -> np.ndarray:
+    """Value after the *offense* scores k: margin +k when self has the ball (p=0),
+    -k when the opponent does (p=1). arr has shape (NM, 2, 2, 2)."""
+    out = np.empty_like(arr)
+    out[:, 0] = arr[_IDX[k], 0]
+    out[:, 1] = arr[_IDX[-k], 1]
+    return out
+
+
+def _ft_sequences(n: int, pct: float):
+    """(probability, makes, last_made) for every make/miss sequence of n FTs."""
+    for seq in product([True, False], repeat=n):
+        prob = np.prod([pct if s else 1 - pct for s in seq])
+        yield prob, sum(seq), seq[-1]
+
+
+class Solver:
+    def __init__(self, params: Params, off_rule: str = "optimal", def_rule: str = "optimal"):
+        self.p = params
+        self.off_rule, self.def_rule = off_rule, def_rule
+        self.V = np.zeros((T + 1, NM, 2, 2, 2))
+        self.R = np.zeros((T + 1, 2, 2, NM, 2, 2, 2))  # value right after a shot at t [tempo, v]
+        self.RF = np.zeros((T + 1, NM, 2, 2, 2))     # value right after an intentional foul at t
+        self.Q_off = np.full((T + 1, len(OFF_ACTIONS), NM, 2, 2, 2), np.nan)
+        self.Q_foul = np.full((T + 1, NM, 2, 2, 2), np.nan)
+        self.Q_defend = np.full((T + 1, NM, 2, 2, 2), np.nan)  # value if the defense defends
+        self.pi_foul = np.zeros((T + 1, NM, 2, 2, 2))          # opponent/coach foul prob used
+        w = np.where(MARGINS > 0, 1.0, np.where(MARGINS < 0, 0.0, params.ot_win))
+        self.V[0] = w[:, None, None, None]
+
+    # -- building blocks ---------------------------------------------------------
+    def _ft_trip(self, n, pct, flip_now, reb_same, reb_flip):
+        oft = self.p.oreb[1]
+        val = np.zeros_like(flip_now)
+        for prob, k, last_made in _ft_sequences(n, pct):
+            if last_made:
+                val += prob * _shift(flip_now, k)
+            else:
+                val += prob * (oft * _shift(reb_same, k) + (1 - oft) * _shift(reb_flip, k))
+        return val
+
+    def _after_events(self, t: int) -> None:
+        """Fill R[t] and RF[t] once V[t] and V[t-1] are known."""
+        p = self.p
+        vt, vr = self.V[t], self.V[max(t - 1, 0)]
+        flip_now, flip_now_z = vt[:, _FLIP[0], _FLIP[1], _FLIP[2]], vt[:, _FLIP_Z[0], _FLIP_Z[1], _FLIP_Z[2]]
+        reb_same, reb_flip = vr[:, _SAME[0], _SAME[1], _SAME[2]], vr[:, _FLIP[0], _FLIP[1], _FLIP[2]]
+        reb_same_z = vr[:, _SAME_Z[0], _SAME_Z[1], _SAME_Z[2]]
+        reb_flip_z = vr[:, _FLIP_Z[0], _FLIP_Z[1], _FLIP_Z[2]]
+        b = shot_bucket(t)
+        for vi, v in enumerate((2, 3)):
+            a, o = p.and1[v], p.oreb[v]
+            fouled = self._ft_trip(v, p.ft_pct, flip_now_z, reb_same_z, reb_flip_z)
+            make = (1 - a) * _shift(flip_now, v) + a * (
+                p.ft_pct * _shift(flip_now_z, v + 1) + (1 - p.ft_pct) * _shift(flip_now_z, v))
+            miss = o * reb_same + (1 - o) * reb_flip
+            for ti, tempo in enumerate(TEMPOS):
+                q, f = p.shooting_foul[v][tempo][b], p.fg[v][tempo][b]
+                self.R[t, ti, vi] = q * fouled + (1 - q) * (f * make + (1 - f) * miss)
+        # intentional foul at t: with a foul to give the offense just keeps the ball
+        keep = vt[:, _SAME_Z[0], _SAME_Z[1], _SAME_Z[2]]
+        fts = self._ft_trip(2, p.ft_pct_int, flip_now, reb_same, reb_flip)
+        self.RF[t] = np.where(_FD[None] == 1, keep, fts)
+
+    def _q_values(self, t: int):
+        p = self.p
+        sc_off = t <= 23
+        d = np.arange(len(p.dur_to))
+        idx = np.maximum(t - d, 0)
+        v_flip = self.V[idx][:, :, _FLIP[0], _FLIP[1], _FLIP[2]]
+        to_val = np.tensordot(p.dur_to, v_flip, axes=(0, 0))
+        p_to = by_offense_margin(p.p_to[sc_off])
+        R_sel = self.R[idx]
+        q = np.full((len(OFF_ACTIONS), NM, 2, 2, 2), np.nan)
+        for vi, v in enumerate((2, 3)):
+            shot = np.tensordot(p.dur_norm[v][sc_off], R_sel[:, 0, vi], axes=(0, 0))
+            q[vi] = p_to * to_val + (1 - p_to) * shot
+            if sc_off:   # hold: shoot with u seconds left (u < t)
+                u = np.arange(min(len(p.hold_off_u), t))
+                pu = p.hold_off_u[u]
+                pu = pu / pu.sum() if pu.sum() > 0 else np.eye(len(u))[-1]
+                held = np.tensordot(pu, self.R[u, 1, vi], axes=(0, 0))
+            else:        # hold with the shot clock on: use most of it
+                held = np.tensordot(p.dur_hold_on, R_sel[:, 1, vi], axes=(0, 0))
+            q[2 + vi] = p_to * to_val + (1 - p_to) * held
+        if sc_off:
+            q[4] = self.V[0]
+        f_idx = np.maximum(t - np.arange(len(p.dur_foul)), 0)
+        q_foul = np.tensordot(p.dur_foul, self.RF[f_idx], axes=(0, 0))
+        # incidental foul before any shot, only when the defense has no foul to give
+        i_idx = np.maximum(t - np.arange(len(p.dur_inc)), 0)
+        inc_val = np.tensordot(p.dur_inc, self.RF[i_idx], axes=(0, 0))
+        pi = by_offense_margin(p.p_inc[t]) * (_FD == 0)[None]
+        q = pi[None] * inc_val[None] + (1 - pi[None]) * q
+        return q, q_foul
+
+    def _policies(self, t: int):
+        """Empirical offense action probs and foul probs at time t, per state."""
+        po = self.p.policy_off[t]                       # [m_off, action]
+        pi_off = np.empty((len(OFF_ACTIONS), NM, 2, 2, 2))
+        pi_off[:, :, 0] = po.T[:, :, None, None]        # self on offense: m_off = m
+        pi_off[:, :, 1] = po[::-1].T[:, :, None, None]  # opponent on offense: m_off = -m
+        pd_ = self.p.policy_def[t]                      # [m_off, fd]
+        pi_f = np.empty((NM, 2, 2, 2))
+        for pp, fs, fo in product((0, 1), repeat=3):
+            m_axis = pd_ if pp == 0 else pd_[::-1]
+            pi_f[:, pp, fs, fo] = m_axis[:, fo if pp == 0 else fs]
+        return pi_off, pi_f
+
+    # -- main loop -----------------------------------------------------------------
+    def solve(self) -> Solver:
+        self._after_events(0)
+        for t in range(1, T + 1):
+            q, q_foul = self._q_values(t)
+            pi_off, pi_f = self._policies(t)
+            legal = ~np.isnan(q)
+            qz = np.where(legal, q, 0.0)
+            coach_off = (pi_off * qz).sum(axis=0)
+
+            # self on offense (p = 0): opponent defense fouls with its empirical probability
+            rule = self.off_rule
+            if rule == "optimal":
+                off_val = np.nanmax(q, axis=0)
+            elif rule == "coach":
+                off_val = coach_off
+            elif rule in ("shoot2", "shoot3"):
+                off_val = q[OFF_ACTIONS.index(rule)]
+            elif rule == "random":
+                off_val = np.nanmean(q, axis=0)
+            else:
+                raise ValueError(rule)
+            v_self_off = pi_f * q_foul + (1 - pi_f) * off_val
+
+            # opponent on offense (p = 1): it follows the coach policy; self decides on the foul
+            rule = self.def_rule
+            if rule == "optimal":
+                v_opp_off = np.maximum(q_foul, coach_off)
+            elif rule == "coach":
+                v_opp_off = pi_f * q_foul + (1 - pi_f) * coach_off
+            elif rule == "never":
+                v_opp_off = coach_off
+            elif rule == "random":
+                v_opp_off = 0.5 * q_foul + 0.5 * coach_off
+            else:
+                raise ValueError(rule)
+
+            self.V[t][:, 0] = v_self_off[:, 0]
+            self.V[t][:, 1] = v_opp_off[:, 1]
+            self.Q_off[t], self.Q_foul[t], self.Q_defend[t], self.pi_foul[t] = q, q_foul, coach_off, pi_f
+            self._after_events(t)
+        return self
+
+    # -- convenience -----------------------------------------------------------------
+    def value(self, t: int, margin: int, has_ball: bool, ftg_self: int = 0, ftg_opp: int = 0) -> float:
+        return float(self.V[t, int(np.clip(margin, -M, M)) + M, 0 if has_ball else 1, ftg_self, ftg_opp])
+
+    def best_action(self, t: int, margin: int, has_ball: bool, ftg_self: int = 0, ftg_opp: int = 0):
+        mi = int(np.clip(margin, -M, M)) + M
+        if has_ball:
+            q = self.Q_off[t, :, mi, 0, ftg_self, ftg_opp]
+            return OFF_ACTIONS[int(np.nanargmax(q))], dict(zip(OFF_ACTIONS, q.round(4), strict=True))
+        q = np.array([self.Q_defend[t, mi, 1, ftg_self, ftg_opp], self.Q_foul[t, mi, 1, ftg_self, ftg_opp]])
+        return DEF_ACTIONS[int(np.argmax(q))], dict(zip(DEF_ACTIONS, q.round(4), strict=True))

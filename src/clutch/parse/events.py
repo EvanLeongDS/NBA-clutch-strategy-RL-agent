@@ -19,6 +19,7 @@ import pandas as pd
 _CLOCK_RE = re.compile(r"PT(\d+)M([\d.]+)S")
 _FT_RE = re.compile(r"(\d) of (\d)")
 _FOUL_MARKER_RE = re.compile(r"\(P\d+\.(T\d+|PN)\)")
+_PTS_RE = re.compile(r"\(\d+ PTS\)")
 
 # Foul subtypes that count toward the team-foul limit. Offensive fouls,
 # technicals and defensive 3-seconds do not.
@@ -27,6 +28,8 @@ TEAM_FOUL_SUBTYPES = frozenset({
     "Away From Play", "Clear Path", "Flagrant Type 1", "Flagrant Type 2", "Inbound",
 })
 OFFENSIVE_FOUL_SUBTYPES = frozenset({"Offensive", "Offensive Charge"})
+
+NON_TEAM_FOUL_SUBTYPES = frozenset({"Defense 3 Second", "Flopping", "Bench", "Double Personal"})
 
 # Older seasons (2016-17 era) log blocking fouls separately; they are ordinary
 # shooting / personal fouls for possession and team-foul purposes.
@@ -113,10 +116,11 @@ def normalize_events(actions: list[dict], game_id: str, home_id: int, away_id: i
             shot_made = a.get("actionType") == "Made Shot"
             points = shot_value if shot_made else 0
         elif etype == "ft":
-            # Misses are written "MISS Smith Free Throw 1 of 2": case-sensitive, with
-            # the space. (A case-insensitive check reads every make by Yves Missi,
-            # "Missi Free Throw 1 of 2 (1 PTS)", as a miss.)
-            shot_made = not desc.startswith("MISS ")
+            # A made FT always carries the shooter's running total, "(11 PTS)".
+            # Testing for "MISS" instead fails twice over: a case-insensitive check
+            # reads every make by Yves Missi ("Missi Free Throw 1 of 2 (1 PTS)") as a
+            # miss, and some 2016-17 misses are logged bare ("Free Throw 2 of 2").
+            shot_made = _PTS_RE.search(desc) is not None
             ft_kind = _ft_kind(sub)
             m = _FT_RE.search(sub)
             if m:
@@ -125,11 +129,19 @@ def normalize_events(actions: list[dict], game_id: str, home_id: int, away_id: i
                 ft_num, ft_of = 1, 1
             points = 1 if shot_made else 0
 
-        team_foul = etype == "foul" and sub in TEAM_FOUL_SUBTYPES
         foul_marker = None
+        team_foul = False
         if etype == "foul":
             m = _FOUL_MARKER_RE.search(desc)
             foul_marker = m.group(1) if m else None
+            if "Technical" in sub or sub in NON_TEAM_FOUL_SUBTYPES:
+                team_foul = False  # technicals carry a technical count, not a team-foul count
+            elif foul_marker is not None:
+                # Let the scorer decide what counts: which fouls are team fouls changed
+                # over time (charges carried a team-foul number through 2017-18, not now).
+                team_foul = True
+            else:
+                team_foul = sub in TEAM_FOUL_SUBTYPES
 
         rows.append({
             "game_id": game_id,

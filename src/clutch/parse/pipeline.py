@@ -53,6 +53,9 @@ def build_games_table() -> pd.DataFrame:
     games["home_win"] = games["home_pts"] > games["away_pts"]
     # 2019-20 restart in the Orlando bubble: neutral site, no fans, so no real home court
     games["bubble"] = (games["season"] == "2019-20") & (games["game_date"] >= "2020-07-30")
+    # neutral site: neither row says "vs." (Paris, Mexico City, NBA Cup knockouts), or the bubble
+    has_vs = tg.groupby("GAME_ID")["MATCHUP"].apply(lambda s: s.str.contains(" vs. ", regex=False).any())
+    games["neutral_site"] = ~games["game_id"].map(has_vs).astype(bool) | games["bubble"]
     return games.sort_values("game_id").reset_index(drop=True)
 
 

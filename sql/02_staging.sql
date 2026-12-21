@@ -75,6 +75,56 @@ SELECT d.*,
 FROM def d;
 
 
+-- --------------------------------------------------------------------------
+-- Outlier screening. A game is used to fit the model only if the parser
+-- reconstructed it cleanly AND it was played in normal conditions.
+--   dq_ok          score reconciles with the box score, <= 2 inferred
+--                  possession boundaries, <= 1 fouls-to-give disagreement with
+--                  the scorer, clock never runs backwards, and home/away
+--                  possession counts within 1 in every period
+--   use_for_model  dq_ok and not a 2019-20 bubble game (no crowd, unusual
+--                  shooting environment)
+-- --------------------------------------------------------------------------
+-- Materialized: it aggregates every possession, and the simulator queries join it often.
+DO $$ BEGIN
+    IF EXISTS (SELECT 1 FROM pg_views WHERE schemaname = 'staging' AND viewname = 'game_quality') THEN
+        DROP VIEW staging.game_quality;   -- created as a plain view by older versions
+    END IF;
+END $$;
+DROP MATERIALIZED VIEW IF EXISTS staging.game_quality;
+CREATE MATERIALIZED VIEW staging.game_quality AS
+WITH balance AS (
+    SELECT game_id, max(abs(n_home - n_away)) AS max_period_imbalance
+    FROM (
+        SELECT game_id, period,
+               count(*) FILTER (WHERE offense_is_home)     AS n_home,
+               count(*) FILTER (WHERE NOT offense_is_home) AS n_away
+        FROM staging.possessions
+        GROUP BY 1, 2
+    ) x
+    GROUP BY 1
+),
+flags AS (
+    SELECT g.game_id, g.season, g.season_type, g.bubble, g.neutral_site,
+           (d.pts_home_events = g.home_pts AND d.pts_away_events = g.away_pts) AS score_reconciles,
+           d.inferred_boundaries,
+           d.ftg_marker_mismatch,
+           d.clock_backwards,
+           b.max_period_imbalance
+    FROM raw.games g
+    JOIN staging.game_dq d USING (game_id)
+    JOIN balance b USING (game_id)
+)
+SELECT f.*,
+       (f.score_reconciles AND f.inferred_boundaries <= 2 AND f.ftg_marker_mismatch <= 1
+        AND f.clock_backwards = 0 AND f.max_period_imbalance <= 1)           AS dq_ok,
+       (f.score_reconciles AND f.inferred_boundaries <= 2 AND f.ftg_marker_mismatch <= 1
+        AND f.clock_backwards = 0 AND f.max_period_imbalance <= 1
+        AND NOT f.bubble)                                                   AS use_for_model
+FROM flags f;
+CREATE UNIQUE INDEX ON staging.game_quality (game_id);
+
+
 -- Possessions that start in the last 2:00 of the 4th quarter or any overtime
 -- with the score within 6.
 CREATE OR REPLACE VIEW staging.clutch_possessions AS

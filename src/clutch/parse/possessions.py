@@ -29,7 +29,9 @@ from collections import defaultdict
 import pandas as pd
 
 # A foul of one of these types gives the fouled team its FTs AND the ball back.
-RETAIN_FOUL_SUBTYPES = frozenset({"Flagrant Type 1", "Flagrant Type 2", "Clear Path", "Away From Play"})
+# (Inbound fouls are treated like away-from-play fouls: 1 FT + the ball.)
+RETAIN_FOUL_SUBTYPES = frozenset({"Flagrant Type 1", "Flagrant Type 2", "Clear Path", "Away From Play",
+                                  "Inbound"})
 
 
 def foul_limit(period: int) -> int:
@@ -134,6 +136,17 @@ def build_possessions(ev: pd.DataFrame, home_id: int, away_id: int):
         state["offense"] = None
         if next_team is not None:
             open_poss(next_team, clock)
+
+    def made_fg_follows(i: int) -> bool:
+        """Older feeds sometimes log an and-one FT *before* its basket. True if the
+        next shot/turnover/rebound is a made FG by the same team within a second."""
+        r = recs[i]
+        for j in range(i + 1, n):
+            s = recs[j]
+            if s["etype"] in ("fg", "ft", "turnover", "rebound", "period_end"):
+                return (s["etype"] == "fg" and s["shot_made"] and s["team_id"] == r["team_id"]
+                        and s["period"] == r["period"] and abs(s["clock"] - r["clock"]) <= 1.0)
+        return False
 
     def is_and_one(i: int) -> bool:
         r = recs[i]
@@ -247,7 +260,9 @@ def build_possessions(ev: pd.DataFrame, home_id: int, away_id: int):
                     or (trip_foul["subtype"] in ("Transition Take", "Personal Take") and r["ft_of"] == 1
                         and not (period >= 4 and clock <= 120))))
             last_shot = {"team": team, "value": 1, "live": final and not r["shot_made"] and not retain}
-            if final and r["shot_made"] and not retain:
+            and_one_first = (r["ft_of"] == 1 and trip_foul is not None
+                             and trip_foul["subtype"] == "Shooting" and made_fg_follows(i))
+            if final and r["shot_made"] and not retain and not and_one_first:
                 close_poss(clock, "ft", other[team])
 
         elif et == "rebound" and team is not None:
@@ -283,7 +298,10 @@ def build_possessions(ev: pd.DataFrame, home_id: int, away_id: int):
             if clock <= 120:
                 f[1] += 1
             trip_foul = {"team": team, "subtype": r["subtype"]}
-            if team == state["offense"]:
+            # A defensive-type foul by the team with the ball (e.g. loose ball on a
+            # rebound) hands the ball over. Offensive fouls are skipped here: their
+            # turnover event, logged right after, ends the possession.
+            if team == state["offense"] and r["subtype"] not in ("Offensive", "Offensive Charge"):
                 close_poss(clock, "off_team_foul", other[team])
 
         elif et == "timeout" and team is not None and r["subtype"] == "Regular":

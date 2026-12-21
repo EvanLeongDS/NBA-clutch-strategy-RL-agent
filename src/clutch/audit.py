@@ -20,8 +20,9 @@ from clutch.db import connect
 
 AUDIT_PATH = config.REPO_ROOT / "audit" / "label_audit.csv"
 
-# How many possessions to draw per stratum. Hard negatives (non-shooting fouls
-# the labeler called "defend") are included on purpose.
+# How many possessions to draw per stratum, from games used to fit the model. Hard
+# negatives (non-shooting fouls the labeler called "defend") are included on purpose:
+# the simulator treats them as incidental fouls, so they should not be intentional ones.
 STRATA = {
     "foul_trailing": "def_action = 'foul_trailing'",
     "foul_up3": "def_action = 'foul_up3'",
@@ -46,7 +47,8 @@ def sample(seed: int = 7) -> pd.DataFrame:
                        CASE WHEN cp.offense_is_home THEN g.away_team ELSE g.home_team END AS defense,
                        cp.def_action AS pred_def_action, cp.off_action AS pred_off_action
                 FROM staging.clutch_possessions cp JOIN raw.games g USING (game_id)
-                WHERE {where}
+                JOIN staging.game_quality q USING (game_id)
+                WHERE q.use_for_model AND {where}
                 ORDER BY md5(cp.game_id || cp.poss_num::text || '{seed}')
                 LIMIT {PER_STRATUM[name]}"""
             d = pd.read_sql(q, conn)

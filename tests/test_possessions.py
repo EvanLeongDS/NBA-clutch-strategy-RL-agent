@@ -143,7 +143,8 @@ def test_event_without_a_team_does_not_crash(game):
 
 
 def test_player_named_missi_makes_count(game):
-    game.start()._add(4, 700, HOME, "Free Throw", "Free Throw 1 of 1", "Missi Free Throw 1 of 1 (1 PTS)")
+    game.start()._add(4, 700, HOME, "Free Throw", "Free Throw 1 of 1",
+                      "Missi Free Throw 1 of 1 (1 PTS)")
     game.miss(AWAY, 690).end()
     ev, _, _ = run(game)
     assert ev.loc[ev.etype == "ft", "points"].tolist() == [1]
@@ -163,3 +164,41 @@ def test_blocking_foul_subtypes_count_as_team_fouls(game):
     ev, poss, _ = run(game)
     assert ev.loc[ev.etype == "foul", "team_foul"].all()
     assert poss.iloc[0].first_attempt_value == 2
+
+
+def test_bare_free_throw_description_is_a_miss(game):
+    # some 2016-17 misses are logged as just "Free Throw 2 of 2"
+    game.start().foul(AWAY, 700, "Shooting")
+    game._add(4, 700, HOME, "Free Throw", "Free Throw 1 of 2", "X Free Throw 1 of 2 (1 PTS)")
+    game._add(4, 700, HOME, "Free Throw", "Free Throw 2 of 2", "Free Throw 2 of 2")
+    game.reb(AWAY, 698).end()
+    ev, poss, _ = run(game)
+    assert ev.loc[ev.etype == "ft", "points"].tolist() == [1, 0]
+    assert reasons(poss)[0] == ("H", "dreb")
+
+
+def test_charge_with_team_foul_marker_counts_but_turnover_ends_possession(game):
+    # 2016-18 era: charges carried a team-foul number, e.g. "(P2.T1)"
+    game.start()._add(4, 700, HOME, "Foul", "Offensive Charge", "X Offensive Charge Foul (P2.T1) (Ref)")
+    game.tov(HOME, 700).make(AWAY, 690).end()
+    ev, poss, dq = run(game)
+    assert ev.loc[ev.etype == "foul", "team_foul"].tolist() == [True]
+    assert dq["inferred_boundaries"] == 0
+    assert reasons(poss)[:2] == [("H", "turnover"), ("A", "fg_made")]
+
+
+def test_inbound_foul_gives_one_shot_and_the_ball(game):
+    game.start(clock=720).make(HOME, 100)._add(4, 46, HOME, "Foul", "Inbound", "X IN.FOUL (P3.PN) (Ref)")
+    game.ft(AWAY, 46, 1, 1).make(AWAY, 34).end()
+    _, poss, dq = run(game)
+    assert dq["inferred_boundaries"] == 0
+    away = poss[poss.offense_team_id == AWAY].iloc[0]
+    assert away.end_reason == "fg_made" and away.points_off == 3
+
+
+def test_and_one_free_throw_logged_before_its_basket(game):
+    game.start().foul(AWAY, 265, "Shooting").ft(HOME, 265, 1, 1).make(HOME, 264, 3).make(AWAY, 250).end()
+    _, poss, dq = run(game)
+    assert dq["inferred_boundaries"] == 0
+    assert reasons(poss)[:2] == [("H", "fg_made"), ("A", "fg_made")]
+    assert poss.iloc[0].points_off == 4
