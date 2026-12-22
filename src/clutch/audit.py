@@ -1,7 +1,11 @@
 """Hand-label audit of the decision labeler (staging.possession_labels).
 
     python -m clutch.audit sample   # write audit/label_audit.csv (stratified sample)
-    python -m clutch.audit score    # precision/recall once true_* columns are filled in
+    python -m clutch.audit score    # precision/recall once true_* columns are filled in:
+                                    # for the labels frozen at sampling time AND for the
+                                    # current labeler (staging.possession_labels)
+    python -m clutch.audit refresh  # write the current labeler's predictions into the CSV
+                                    # (originals kept as *_at_sampling) so the test checks them
 
 Fill in `true_def_action` (foul_trailing / foul_up3 / defend) and
 `true_off_action` (shoot2 / shoot3 / hold / run_out_clock / turnover / other,
@@ -12,6 +16,7 @@ the clip on nba.com (search the game id).
 from __future__ import annotations
 
 import argparse
+from pathlib import Path
 
 import pandas as pd
 
@@ -55,6 +60,7 @@ def sample(seed: int = 7) -> pd.DataFrame:
             d.insert(0, "stratum", name)
             frames.append(d)
         s = pd.concat(frames, ignore_index=True)
+        s = s.drop_duplicates(["game_id", "poss_num"], keep="first")   # one row per possession
         ev = pd.read_sql(
             """SELECT e.game_id, e.poss_num, e.clock, e.description
                FROM staging.events e
@@ -71,18 +77,35 @@ def sample(seed: int = 7) -> pd.DataFrame:
     return s
 
 
+def current_labels(df: pd.DataFrame) -> pd.DataFrame:
+    """The current labeler's output for the audited possessions."""
+    with connect() as conn:
+        cur = pd.read_sql(
+            """SELECT l.game_id, l.poss_num, l.def_action AS pred_def_action,
+                      l.off_action AS pred_off_action
+               FROM staging.possession_labels l
+               JOIN (SELECT DISTINCT * FROM unnest(%(g)s::text[], %(p)s::int[]) AS u(game_id, poss_num)) t
+                 USING (game_id, poss_num)""",
+            conn, params={"g": df.game_id.astype(str).tolist(), "p": df.poss_num.astype(int).tolist()})
+    out = df.drop(columns=["pred_def_action", "pred_off_action"])
+    out["game_id"] = out.game_id.astype(str)
+    out["poss_num"] = out.poss_num.astype(int)
+    return out.merge(cur, on=["game_id", "poss_num"], how="left")
+
+
 def score(df: pd.DataFrame) -> pd.DataFrame:
+    df = df.drop_duplicates(["game_id", "poss_num"])
     rows = []
     d = df[df.true_def_action.astype("string").fillna("") != ""]
     for lab in ["foul_trailing", "foul_up3"]:
         pred, true = d.pred_def_action == lab, d.true_def_action == lab
-        rows.append({"label": lab, "n_pred": int(pred.sum()),
+        rows.append({"label": lab, "n_pred": int(pred.sum()), "correct": int((pred & true).sum()),
                      "precision": (pred & true).sum() / max(pred.sum(), 1),
                      "recall_in_sample": (pred & true).sum() / max(true.sum(), 1)})
     o = df[df.true_off_action.astype("string").fillna("") != ""]
-    for lab in ["shoot2", "shoot3", "hold"]:
+    for lab in ["shoot2", "shoot3", "hold", "other"]:
         pred, true = o.pred_off_action == lab, o.true_off_action == lab
-        rows.append({"label": lab, "n_pred": int(pred.sum()),
+        rows.append({"label": lab, "n_pred": int(pred.sum()), "correct": int((pred & true).sum()),
                      "precision": (pred & true).sum() / max(pred.sum(), 1),
                      "recall_in_sample": (pred & true).sum() / max(true.sum(), 1)})
     return pd.DataFrame(rows)
@@ -90,17 +113,40 @@ def score(df: pd.DataFrame) -> pd.DataFrame:
 
 def main() -> None:
     ap = argparse.ArgumentParser(prog="python -m clutch.audit")
-    ap.add_argument("command", choices=["sample", "score"])
+    ap.add_argument("command", choices=["sample", "score", "refresh"])
+    ap.add_argument("--path", type=Path, default=AUDIT_PATH, help="audit CSV (default: %(default)s)")
+    ap.add_argument("--seed", type=int, default=7, help="sampling seed; use a new one for a fresh sample")
     args = ap.parse_args()
+    path = args.path
     if args.command == "sample":
-        if AUDIT_PATH.exists():
-            raise SystemExit(f"{AUDIT_PATH} exists; delete it first to resample (keeps your labels safe)")
-        AUDIT_PATH.parent.mkdir(exist_ok=True)
-        s = sample()
-        s.to_csv(AUDIT_PATH, index=False)
-        print(f"wrote {len(s)} possessions to {AUDIT_PATH}")
+        if path.exists():
+            raise SystemExit(f"{path} exists; delete it first to resample (keeps your labels safe)")
+        path.parent.mkdir(exist_ok=True)
+        s = sample(args.seed)
+        s.to_csv(path, index=False)
+        print(f"wrote {len(s)} possessions to {path}")
+    elif args.command == "refresh":
+        df = pd.read_csv(path, dtype={"game_id": str})
+        for c in ("pred_def_action", "pred_off_action"):
+            if f"{c}_at_sampling" not in df:
+                df.insert(df.columns.get_loc(c) + 1, f"{c}_at_sampling", df[c])
+        cur = current_labels(df[["game_id", "poss_num", "pred_def_action", "pred_off_action"]])
+        df["pred_def_action"] = cur.pred_def_action.to_numpy()
+        df["pred_off_action"] = cur.pred_off_action.to_numpy()
+        df.to_csv(path, index=False)
+        print(f"updated predictions in {path}")
     else:
-        print(score(pd.read_csv(AUDIT_PATH)).round(3).to_string(index=False))
+        df = pd.read_csv(path, dtype={"game_id": str})
+        if "pred_def_action_at_sampling" in df:
+            first = df.assign(pred_def_action=df.pred_def_action_at_sampling,
+                              pred_off_action=df.pred_off_action_at_sampling)
+            print("Labels when the sample was drawn:")
+            print(score(first).round(3).to_string(index=False))
+        else:
+            print("Labels when the sample was drawn:")
+            print(score(df).round(3).to_string(index=False))
+        print("\nCurrent labeler (staging.possession_labels):")
+        print(score(current_labels(df)).round(3).to_string(index=False))
 
 
 if __name__ == "__main__":

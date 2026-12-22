@@ -118,6 +118,8 @@ class Env:
             return (0, m, p, fs, fo)
         if self.rng.random() < P.p_to[sc_off][max(-M, min(M, m_off)) + M]:
             return (max(t - self._draw(self.c_to), 0), m, 1 - p, fs, fo)
+        if self.rng.random() < P.p_noshot[t]:   # no shot gets off before the buzzer
+            return (0, m, p, fs, fo)
         v = 2 if a in (0, 2) else 3
         if a in (0, 1):                      # normal pace
             ts = max(t - self._draw(self.c_norm[(v, sc_off)]), 0)

@@ -1,0 +1,41 @@
+name: Deploy dashboard
+
+# Builds the dashboard image in Azure Container Registry and rolls it out to Container Apps.
+# Skipped until the repository variable AZURE_DASHBOARD_ENABLED is "true"; setup in
+# infra/README.md ("Dashboard"). Uses OpenID Connect: no Azure secrets are stored in GitHub.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["app/**"]
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: deploy-dashboard
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: vars.AZURE_DASHBOARD_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Build the image in the registry
+        run: az acr build -r "${{ vars.AZURE_ACR_NAME }}" -t "dashboard:${{ github.sha }}" app
+      - name: Roll out
+        run: |
+          az containerapp ingress update -g "${{ vars.AZURE_RESOURCE_GROUP }}" \
+            -n "${{ vars.AZURE_CONTAINERAPP }}" --target-port 8501
+          az containerapp update -g "${{ vars.AZURE_RESOURCE_GROUP }}" -n "${{ vars.AZURE_CONTAINERAPP }}" \
+            --image "${{ vars.AZURE_ACR_NAME }}.azurecr.io/dashboard:${{ github.sha }}"
+          az containerapp show -g "${{ vars.AZURE_RESOURCE_GROUP }}" -n "${{ vars.AZURE_CONTAINERAPP }}" \
+            --query properties.configuration.ingress.fqdn -o tsv

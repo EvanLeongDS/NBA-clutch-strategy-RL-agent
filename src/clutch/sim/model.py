@@ -24,7 +24,10 @@ Every event takes at least one second, so t strictly decreases and one pass
 from t = 1 up to t = 120 is exact. The opponent always follows the empirical
 coach policy; the agent follows `off_rule` / `def_rule`:
   offense: optimal | coach | shoot2 | shoot3 | random
-  defense: optimal | coach | never | random
+  defense: optimal | coach | never | foul_trailing | random
+With `self_params`, the agent's own shooting, free-throw and rebounding rates
+apply when it has the ball and the league rates (`params`) when the opponent
+does; everything else (timing, turnovers, policies) stays league-wide.
 """
 
 from __future__ import annotations
@@ -105,6 +108,7 @@ class Params:
     ot_win: float
     p_inc: np.ndarray       # [t, m_off index] incidental pre-shot foul rate (defense has no ftg)
     dur_inc: np.ndarray     # pmf of seconds to that foul
+    p_noshot: np.ndarray    # [t] P(no shot gets off before the buzzer | the offense tries to score)
 
     @classmethod
     def from_dict(cls, d: dict) -> Params:
@@ -123,6 +127,7 @@ class Params:
             ot_win=d.get("ot_win", 0.5),
             p_inc=np.array(d["p_inc_foul"]) if "p_inc_foul" in d else np.zeros((T + 1, NM)),
             dur_inc=np.array(d["dur_inc_foul"]) if "dur_inc_foul" in d else np.array([0.0, 1.0]),
+            p_noshot=np.array(d["p_noshot"]) if "p_noshot" in d else np.zeros(T + 1),
         )
 
 
@@ -143,8 +148,10 @@ def _ft_sequences(n: int, pct: float):
 
 
 class Solver:
-    def __init__(self, params: Params, off_rule: str = "optimal", def_rule: str = "optimal"):
+    def __init__(self, params: Params, off_rule: str = "optimal", def_rule: str = "optimal",
+                 self_params: Params | None = None):
         self.p = params
+        self.ps = self_params
         self.off_rule, self.def_rule = off_rule, def_rule
         self.V = np.zeros((T + 1, NM, 2, 2, 2))
         self.R = np.zeros((T + 1, 2, 2, NM, 2, 2, 2))  # value right after a shot at t [tempo, v]
@@ -157,8 +164,8 @@ class Solver:
         self.V[0] = w[:, None, None, None]
 
     # -- building blocks ---------------------------------------------------------
-    def _ft_trip(self, n, pct, flip_now, reb_same, reb_flip):
-        oft = self.p.oreb[1]
+    @staticmethod
+    def _ft_trip(n, pct, flip_now, reb_same, reb_flip, oft):
         val = np.zeros_like(flip_now)
         for prob, k, last_made in _ft_sequences(n, pct):
             if last_made:
@@ -169,7 +176,14 @@ class Solver:
 
     def _after_events(self, t: int) -> None:
         """Fill R[t] and RF[t] once V[t] and V[t-1] are known."""
-        p = self.p
+        self._fill_events(t, self.p)
+        if self.ps is not None:   # the agent's own rates when it has the ball (p = 0)
+            R_league, RF_league = self.R[t].copy(), self.RF[t].copy()
+            self._fill_events(t, self.ps)
+            R_league[:, :, :, 0], RF_league[:, 0] = self.R[t][:, :, :, 0], self.RF[t][:, 0]
+            self.R[t], self.RF[t] = R_league, RF_league
+
+    def _fill_events(self, t: int, p: Params) -> None:
         vt, vr = self.V[t], self.V[max(t - 1, 0)]
         flip_now, flip_now_z = vt[:, _FLIP[0], _FLIP[1], _FLIP[2]], vt[:, _FLIP_Z[0], _FLIP_Z[1], _FLIP_Z[2]]
         reb_same, reb_flip = vr[:, _SAME[0], _SAME[1], _SAME[2]], vr[:, _FLIP[0], _FLIP[1], _FLIP[2]]
@@ -178,7 +192,7 @@ class Solver:
         b = shot_bucket(t)
         for vi, v in enumerate((2, 3)):
             a, o = p.and1[v], p.oreb[v]
-            fouled = self._ft_trip(v, p.ft_pct, flip_now_z, reb_same_z, reb_flip_z)
+            fouled = self._ft_trip(v, p.ft_pct, flip_now_z, reb_same_z, reb_flip_z, p.oreb[1])
             make = (1 - a) * _shift(flip_now, v) + a * (
                 p.ft_pct * _shift(flip_now_z, v + 1) + (1 - p.ft_pct) * _shift(flip_now_z, v))
             miss = o * reb_same + (1 - o) * reb_flip
@@ -187,7 +201,7 @@ class Solver:
                 self.R[t, ti, vi] = q * fouled + (1 - q) * (f * make + (1 - f) * miss)
         # intentional foul at t: with a foul to give the offense just keeps the ball
         keep = vt[:, _SAME_Z[0], _SAME_Z[1], _SAME_Z[2]]
-        fts = self._ft_trip(2, p.ft_pct_int, flip_now, reb_same, reb_flip)
+        fts = self._ft_trip(2, p.ft_pct_int, flip_now, reb_same, reb_flip, p.oreb[1])
         self.RF[t] = np.where(_FD[None] == 1, keep, fts)
 
     def _q_values(self, t: int):
@@ -199,10 +213,11 @@ class Solver:
         to_val = np.tensordot(p.dur_to, v_flip, axes=(0, 0))
         p_to = by_offense_margin(p.p_to[sc_off])
         R_sel = self.R[idx]
+        ns = p.p_noshot[t]   # no shot before the buzzer: the period ends with the score as it is
         q = np.full((len(OFF_ACTIONS), NM, 2, 2, 2), np.nan)
         for vi, v in enumerate((2, 3)):
             shot = np.tensordot(p.dur_norm[v][sc_off], R_sel[:, 0, vi], axes=(0, 0))
-            q[vi] = p_to * to_val + (1 - p_to) * shot
+            q[vi] = p_to * to_val + (1 - p_to) * ((1 - ns) * shot + ns * self.V[0])
             if sc_off:   # hold: shoot with u seconds left (u < t)
                 u = np.arange(min(len(p.hold_off_u), t))
                 pu = p.hold_off_u[u]
@@ -210,7 +225,7 @@ class Solver:
                 held = np.tensordot(pu, self.R[u, 1, vi], axes=(0, 0))
             else:        # hold with the shot clock on: use most of it
                 held = np.tensordot(p.dur_hold_on, R_sel[:, 1, vi], axes=(0, 0))
-            q[2 + vi] = p_to * to_val + (1 - p_to) * held
+            q[2 + vi] = p_to * to_val + (1 - p_to) * ((1 - ns) * held + ns * self.V[0])
         if sc_off:
             q[4] = self.V[0]
         f_idx = np.maximum(t - np.arange(len(p.dur_foul)), 0)
@@ -267,6 +282,9 @@ class Solver:
                 v_opp_off = pi_f * q_foul + (1 - pi_f) * coach_off
             elif rule == "never":
                 v_opp_off = coach_off
+            elif rule == "foul_trailing":   # foul whenever behind, else follow the coach policy
+                v_opp_off = np.where((MARGINS < 0)[:, None, None, None], q_foul,
+                                     pi_f * q_foul + (1 - pi_f) * coach_off)
             elif rule == "random":
                 v_opp_off = 0.5 * q_foul + 0.5 * coach_off
             else:

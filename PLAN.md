@@ -329,9 +329,9 @@ State in the README which option you chose and why.
 
 | Week | Focus | Exit criterion | Status |
 |---|---|---|---|
-| 1 | Setup, ingestion, possession parsing, SQL rates, Azure Postgres + Blob | Reconstructed final scores match the box score for 100% of games; labeler precision ≥ 90% | Done, except the label audit (sample drawn, not yet labeled) |
+| 1 | Setup, ingestion, possession parsing, SQL rates, Azure Postgres + Blob | Reconstructed final scores match the box score for 100% of games; labeler precision ≥ 90% | Done. Label audit: 135 possessions hand-labeled; labeler v2 at 97–100% precision by class |
 | 2 | Tabular simulator, validation, value iteration, Q-learning | Win rate within 2 pp overall and calibrated by bucket on the held-out season; Q-learning converges to VI | Done: gate passes on 2025-26 (−1.5 pp); see README |
-| 3 | Evaluation, Warriors case study, dashboard on Container Apps, README/RESULTS | Dashboard live on Azure; CI green | |
+| 3 | Evaluation, Warriors case study, dashboard on Container Apps, README/RESULTS | Dashboard live on Azure; CI green | Evaluation, case study, dashboard and RESULTS done; tests green locally. Azure deployment ready to run (infra/README.md), not yet live |
 | 4 | Feature engineering (shot charts, rotations, player rates), learned outcome models | Outcome models beat league-average baselines on held-out log loss | |
 | 5 | Simulator v2 + validation, Gymnasium env | Passes the same validation gate as v1 | |
 | 6 | DQN + Azure ML training/sweeps | Passes the validation ladder (§7.7) | |

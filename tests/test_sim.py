@@ -40,6 +40,7 @@ def synthetic_params(foul_late_trailing=True) -> dict:
         "policy_off": pol_off.tolist(), "policy_def": pol_def.tolist(), "ot_win": 0.5,
         "p_inc_foul": np.where(t[:, None] <= 60, 0.06, 0.03).repeat(NM, 1).tolist(),
         "dur_inc_foul": pmf(2, 12, 25),
+        "p_noshot": [0.0, 0.6, 0.35, 0.18, 0.1, 0.1] + [0.03] * 18 + [0.0] * (T - 23),
     }
 
 
@@ -158,3 +159,15 @@ def test_late_shots_lower_the_value_of_holding(params):
     d_hold = a.Q_off[20, hold2, mi, 0, 0, 0] - b.Q_off[20, hold2, mi, 0, 0, 0]
     d_shoot = a.Q_off[20, shoot2, mi, 0, 0, 0] - b.Q_off[20, shoot2, mi, 0, 0, 0]
     assert d_hold > 0.02 and d_hold > d_shoot
+
+
+def test_no_shot_event_lowers_the_value_of_shooting_late(params, coach):
+    from dataclasses import replace
+    base = Solver(replace(params, p_noshot=np.zeros(T + 1)), "coach", "coach").solve()
+    # down 1 with the ball and 1 s left: failing to get a shot off loses the game
+    assert coach.value(1, -1, True) < base.value(1, -1, True) - 0.05
+    # up 1 with the ball: no shot means the clock runs out, which is a win
+    assert coach.value(1, 1, True) >= base.value(1, 1, True) - 1e-9
+    # long before the end it changes little
+    assert abs(coach.value(110, 0, True) - base.value(110, 0, True)) < 0.02
+

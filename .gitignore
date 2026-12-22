@@ -222,5 +222,6 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 
-# Project data (raw API cache + processed outputs)
+# Project data (raw API cache + processed outputs); the dashboard's small precomputed tables are kept
 data/
+!app/data/

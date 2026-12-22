@@ -37,18 +37,23 @@ WITH base AS (
     JOIN raw.games g USING (game_id)
 ),
 def AS (
+    -- Intentional fouls: a non-shooting foul before any shot by a defense that is trailing
+    -- (or up 3 late). Counted when it is logged as a take foul, when it comes right after the
+    -- inbound, or when the shot clock is off (a trailing defense must foul to get the ball back).
     SELECT b.*,
            CASE
                WHEN b.first_def_foul_before_fga
-                AND b.first_def_foul_subtype IN ('Personal', 'Personal Take', 'Inbound')
+                AND b.first_def_foul_subtype IN ('Personal', 'Personal Take', 'Transition Take', 'Inbound')
                 AND b.margin_start > 0                 -- defense is trailing
-                AND b.start_clock <= 60
-                AND b.secs_to_def_foul <= 6
+                AND (b.first_def_foul_subtype IN ('Personal Take', 'Transition Take')
+                     OR (b.start_clock <= 60 AND b.secs_to_def_foul <= 6)
+                     OR b.start_clock < 24)
                THEN 'foul_trailing'
                WHEN b.first_def_foul_before_fga
-                AND b.first_def_foul_subtype IN ('Personal', 'Personal Take', 'Inbound')
+                AND b.first_def_foul_subtype IN ('Personal', 'Personal Take', 'Transition Take', 'Inbound')
                 AND b.margin_start = -3                -- defense is up 3
-                AND b.first_def_foul_clock <= 12
+                AND (b.first_def_foul_clock <= 12
+                     OR b.first_def_foul_subtype IN ('Personal Take', 'Transition Take'))
                THEN 'foul_up3'
                ELSE 'defend'
            END AS def_action
@@ -57,10 +62,20 @@ def AS (
 SELECT d.*,
        CASE
            WHEN d.def_action <> 'defend' THEN NULL
+           -- the defense fouled in the penalty before the first attempt, and the free throws end
+           -- the possession: no offensive decision (inbound, away-from-play, clear-path and
+           -- flagrant fouls give the ball back, so the offense still decides afterward)
+           WHEN d.first_def_foul_before_fga
+            AND d.first_def_foul_subtype NOT IN ('Shooting', 'Inbound', 'Away From Play', 'Clear Path',
+                                                  'Flagrant Type 1', 'Flagrant Type 2')
+            AND coalesce(d.first_def_foul_ftg, 0) = 0
+            AND (d.first_attempt_clock IS NULL OR d.first_def_foul_clock >= d.first_attempt_clock)
+           THEN 'other'
            WHEN d.first_attempt_value IS NULL AND d.tov > 0 THEN 'turnover'
            WHEN d.first_attempt_value IS NULL AND d.end_reason = 'period_end' THEN 'run_out_clock'
            WHEN d.first_attempt_value IS NULL THEN 'other'
-           WHEN (d.shot_clock_off AND d.first_attempt_clock <= 5)
+           -- shot clock off: held for the last shot, with time to have done otherwise
+           WHEN (d.shot_clock_off AND d.first_attempt_clock <= 5 AND d.start_clock >= 12)
              OR (NOT d.shot_clock_off AND d.secs_to_attempt >= 18 AND d.margin_start >= 0)
            THEN 'hold'
            ELSE 'shoot' || d.first_attempt_value
@@ -68,7 +83,7 @@ SELECT d.*,
        CASE
            WHEN d.first_attempt_value IS NULL THEN NULL
            WHEN d.secs_to_attempt <= 7 THEN 'quick'
-           WHEN (d.shot_clock_off AND d.first_attempt_clock <= 5)
+           WHEN (d.shot_clock_off AND d.first_attempt_clock <= 5 AND d.start_clock >= 12)
              OR (NOT d.shot_clock_off AND d.secs_to_attempt >= 18) THEN 'late'
            ELSE 'normal'
        END AS off_tempo   -- quick / normal / late: timing only, not a decision

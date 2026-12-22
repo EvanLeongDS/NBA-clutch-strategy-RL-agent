@@ -1,6 +1,6 @@
 # The optimal policy
 
-Exact backward induction over every state in the last two minutes (time, margin, possession, fouls to give). The agent picks the action with the highest win probability; the opponent follows the coach policy estimated from 2016-17 to 2024-25.
+Exact backward induction over every state in the last two minutes (time, margin, possession, fouls to give). The agent picks the action with the highest win probability; the opponent follows the coach policy estimated from 2016-17 to 2025-26.
 
 ![optimal policy](figures/optimal_policy.png)
 
@@ -12,24 +12,24 @@ Win probability for the agent if it plays optimally from here, against the same 
 
 | Situation | Optimal | Win % (optimal) | Win % (coach) | Gain | Action values | Coaches did |
 |---|---|---|---|---|---|---|
-| Tied, ball, 20 s | **shoot2** | 68.8% | 62.8% | +6.0 pp | shoot2 0.687, hold2 0.682, shoot3 0.618, hold3 0.603, run_out 0.507 | hold2 48%, hold3 34%, shoot3 9%, shoot2 8% |
-| Tied, ball, 40 s | **shoot2** | 66.6% | 59.9% | +6.7 pp | shoot2 0.666, shoot3 0.633, hold2 0.628, hold3 0.626 | shoot2 51%, shoot3 23%, hold3 13%, hold2 13% |
-| Up 1, ball, 40 s | **shoot2** | 82.4% | 76.9% | +5.5 pp | shoot2 0.824, hold2 0.822, hold3 0.814, shoot3 0.796 | shoot2 38%, hold2 30%, hold3 17%, shoot3 15% |
-| Up 3, ball, 30 s | **hold2** | 98.7% | 96.9% | +1.8 pp | hold2 0.986, hold3 0.985, shoot2 0.982, shoot3 0.974 | hold2 39%, hold3 28%, shoot2 26%, shoot3 6% |
-| Down 1, ball, 15 s | **shoot2** | 48.4% | 37.6% | +10.7 pp | shoot2 0.484, hold2 0.397, shoot3 0.379, hold3 0.246, run_out 0.030 | shoot2 51%, hold2 22%, shoot3 14%, hold3 11% |
-| Down 2, ball, 30 s | **shoot2** | 29.0% | 24.8% | +4.2 pp | shoot2 0.290, hold3 0.276, shoot3 0.276, hold2 0.226 | shoot2 71%, shoot3 29% |
-| Down 2, ball, 8 s | **shoot2** | 21.7% | 18.7% | +3.0 pp | shoot2 0.217, shoot3 0.208, hold2 0.203, hold3 0.193, run_out 0.011 | hold2 41%, hold3 33%, shoot2 14%, shoot3 12% |
-| Down 3, ball, 30 s | **shoot3** | 15.4% | 11.4% | +3.9 pp | shoot3 0.153, hold3 0.142, shoot2 0.137, hold2 0.085 | shoot3 52%, shoot2 48% |
-| Down 3, ball, 8 s | **shoot3** | 8.9% | 6.5% | +2.4 pp | shoot3 0.095, hold3 0.087, shoot2 0.044, hold2 0.024, run_out 0.000 | hold3 44%, shoot3 39%, shoot2 11%, hold2 5% |
-| Down 5, ball, 40 s | **shoot3** | 4.3% | 2.6% | +1.8 pp | shoot3 0.043, shoot2 0.034, hold3 0.029, hold2 0.019 | shoot2 51%, shoot3 49% |
-| Up 3, defense, 10 s | **foul** | 96.4% | 92.7% | +3.8 pp | foul 0.965, defend 0.942 | defend 68%, foul 32% |
-| Up 3, defense, 5 s | **foul** | 99.2% | 94.3% | +4.9 pp | foul 0.992, defend 0.938 | defend 67%, foul 33% |
-| Up 2, defense, 10 s | **defend** | 83.7% | 80.9% | +2.8 pp | defend 0.838, foul 0.781 | defend 100%, foul 0% |
-| Down 1, defense, 30 s | **defend** | 24.8% | 18.7% | +6.1 pp | defend 0.247, foul 0.196 | defend 89%, foul 11% |
-| Down 2, defense, 30 s | **defend** | 11.9% | 9.0% | +2.8 pp | defend 0.119, foul 0.090 | defend 91%, foul 9% |
-| Down 3, defense, 40 s | **defend** | 7.4% | 5.0% | +2.3 pp | defend 0.073, foul 0.057 | defend 94%, foul 6% |
-| Down 4, defense, 40 s | **defend** | 2.9% | 1.7% | +1.2 pp | defend 0.029, foul 0.024 | defend 87%, foul 13% |
-| Down 6, defense, 60 s | **defend** | 1.1% | 0.5% | +0.6 pp | defend 0.011, foul 0.009 | defend 87%, foul 13% |
-| Tied, defense, 12 s, foul to give | **defend** | 41.1% | 37.1% | +4.0 pp | defend 0.411, foul 0.398 | defend 98%, foul 2% |
+| Tied, ball, 20 s | **shoot2** | 67.2% | 61.7% | +5.6 pp | shoot2 0.672, hold2 0.654, shoot3 0.604, hold3 0.591, run_out 0.506 | hold2 49%, hold3 35%, shoot3 8%, shoot2 7% |
+| Tied, ball, 40 s | **shoot2** | 65.5% | 59.9% | +5.6 pp | shoot2 0.655, shoot3 0.622, hold3 0.619, hold2 0.614 | shoot2 49%, shoot3 26%, hold2 13%, hold3 13% |
+| Up 1, ball, 40 s | **shoot2** | 81.5% | 76.4% | +5.1 pp | shoot2 0.814, hold2 0.809, hold3 0.801, shoot3 0.784 | shoot2 36%, hold2 28%, hold3 21%, shoot3 15% |
+| Up 3, ball, 30 s | **hold2** | 98.6% | 96.6% | +2.0 pp | hold2 0.985, hold3 0.984, shoot2 0.980, shoot3 0.970 | hold2 38%, hold3 29%, shoot2 27%, shoot3 6% |
+| Down 1, ball, 15 s | **shoot2** | 45.4% | 37.6% | +7.9 pp | shoot2 0.454, hold2 0.367, shoot3 0.355, hold3 0.239, run_out 0.024 | shoot2 51%, hold2 24%, shoot3 13%, hold3 12% |
+| Down 2, ball, 30 s | **shoot2** | 28.7% | 25.6% | +3.2 pp | shoot2 0.287, shoot3 0.273, hold3 0.265, hold2 0.217 | shoot2 73%, shoot3 27% |
+| Down 2, ball, 8 s | **shoot2** | 20.0% | 19.5% | +0.6 pp | shoot2 0.200, shoot3 0.198, hold2 0.187, hold3 0.184, run_out 0.011 | shoot2 54%, shoot3 40% |
+| Down 3, ball, 30 s | **shoot3** | 15.3% | 12.1% | +3.2 pp | shoot3 0.153, shoot2 0.145, hold3 0.141, hold2 0.080 | shoot2 51%, shoot3 49% |
+| Down 3, ball, 8 s | **shoot3** | 7.4% | 6.5% | +1.0 pp | shoot3 0.088, hold3 0.082, shoot2 0.034, hold2 0.023, run_out 0.001 | shoot3 81%, shoot2 15% |
+| Down 5, ball, 40 s | **shoot3** | 4.5% | 2.8% | +1.7 pp | shoot3 0.045, hold3 0.037, shoot2 0.036, hold2 0.024 | shoot3 51%, shoot2 49% |
+| Up 3, defense, 10 s | **foul** | 96.6% | 92.5% | +4.1 pp | foul 0.966, defend 0.934 | defend 65%, foul 35% |
+| Up 3, defense, 5 s | **foul** | 99.1% | 94.3% | +4.8 pp | foul 0.991, defend 0.932 | defend 66%, foul 34% |
+| Up 2, defense, 10 s | **defend** | 80.9% | 79.0% | +1.9 pp | defend 0.809, foul 0.768 | defend 100%, foul 0% |
+| Down 1, defense, 30 s | **defend** | 23.4% | 19.4% | +4.0 pp | defend 0.234, foul 0.196 | defend 82%, foul 18% |
+| Down 2, defense, 30 s | **defend** | 11.7% | 9.6% | +2.1 pp | defend 0.117, foul 0.092 | defend 81%, foul 19% |
+| Down 3, defense, 40 s | **defend** | 7.5% | 5.4% | +2.1 pp | defend 0.075, foul 0.058 | defend 95%, foul 5% |
+| Down 4, defense, 40 s | **defend** | 3.0% | 1.9% | +1.2 pp | defend 0.030, foul 0.025 | defend 82%, foul 18% |
+| Down 6, defense, 60 s | **defend** | 1.3% | 0.6% | +0.6 pp | defend 0.013, foul 0.010 | defend 86%, foul 14% |
+| Tied, defense, 12 s, foul to give | **defend** | 41.3% | 37.7% | +3.6 pp | defend 0.413, foul 0.381 | defend 98%, foul 2% |
 
 Action values are win probabilities if the agent takes that action now and plays optimally afterward. Offensive actions are shoot2, shoot3, hold2, hold3, run_out; defensive actions are defend, foul. "Coaches did" is the smoothed empirical mix at that time and margin (actions under 5% omitted).

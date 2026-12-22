@@ -54,3 +54,54 @@ python -m clutch.db summary
   `az postgres flexible-server stop -g rg-nba-clutch -n <server>` (Azure restarts a stopped server automatically after 7 days.)
 - Storage for this project is a few hundred MB: cents per month.
 - Tear everything down: `az group delete -n rg-nba-clutch`. The Bicep file rebuilds it in a few minutes.
+
+## Dashboard (week 3)
+
+`infra/dashboard.bicep` adds a container registry (Basic), a Container Apps environment on the consumption plan, and the dashboard app. The app scales to zero when nobody is using it, so you pay for the registry (about $5/month) and a little log storage. The dashboard reads only the files in `app/data/`: it needs no database, so the Postgres server can stay stopped.
+
+### First deployment, from your laptop
+
+```bash
+# 1. registry + environment + app (runs a placeholder image on port 80)
+az deployment group create -g rg-nba-clutch -f infra/dashboard.bicep
+ACR=$(az deployment group show -g rg-nba-clutch -n dashboard --query properties.outputs.acrName.value -o tsv)
+APP=$(az deployment group show -g rg-nba-clutch -n dashboard --query properties.outputs.containerApp.value -o tsv)
+
+# 2. build the image in Azure (no local Docker needed) from app/
+az acr build -r $ACR -t dashboard:v1 app
+
+# 3. switch the app to it
+az containerapp ingress update -g rg-nba-clutch -n $APP --target-port 8501
+az containerapp update -g rg-nba-clutch -n $APP --image $ACR.azurecr.io/dashboard:v1
+az containerapp show -g rg-nba-clutch -n $APP --query properties.configuration.ingress.fqdn -o tsv
+```
+
+The last command prints the public URL. The first request after an idle period takes a few seconds while a replica starts.
+
+To refresh the numbers: rerun `python -m clutch.eval.compare` (it rewrites `app/data/`), then repeat steps 2 and 3 with a new tag.
+
+### Optional: deploy from GitHub Actions
+
+`.github/workflows/deploy-dashboard.yml` builds and rolls out the image on every push to `main` that touches `app/`, or on demand. It does nothing until you set it up. It signs in to Azure with OpenID Connect, so no password or key is stored in GitHub.
+
+```bash
+APP_ID=$(az ad app create --display-name gh-nba-clutch-deploy --query appId -o tsv)
+az ad sp create --id $APP_ID
+az ad app federated-credential create --id $APP_ID --parameters '{
+  "name": "main", "issuer": "https://token.actions.githubusercontent.com",
+  "subject": "repo:<github-user>/<repo>:ref:refs/heads/main",
+  "audiences": ["api://AzureADTokenExchange"]}'
+az role assignment create --assignee $APP_ID --role Contributor \
+  --scope $(az group show -n rg-nba-clutch --query id -o tsv)
+```
+
+Then, in the GitHub repository settings:
+
+- **Secrets:** `AZURE_CLIENT_ID` (the `APP_ID` above), `AZURE_TENANT_ID` (`az account show --query tenantId -o tsv`), `AZURE_SUBSCRIPTION_ID` (`az account show --query id -o tsv`).
+- **Variables:** `AZURE_RESOURCE_GROUP` = `rg-nba-clutch`, `AZURE_ACR_NAME` = `$ACR`, `AZURE_CONTAINERAPP` = `$APP`, and `AZURE_DASHBOARD_ENABLED` = `true`.
+
+University tenants often block students from creating app registrations. If `az ad app create` is refused, keep deploying from your laptop as above; nothing else depends on the workflow.
+
+### Tear down
+
+`az containerapp delete -g rg-nba-clutch -n $APP` stops all compute; `az acr delete -n $ACR` removes the registry charge.

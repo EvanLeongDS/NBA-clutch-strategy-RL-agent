@@ -36,6 +36,7 @@ TEMPOS = ["normal", "late"]               # late = the shot that ends a hold
 POLICY_T_EDGES = [-1, 3, 6, 12, 18, 23, 36, 48, 60, 90, 120]
 K_SMOOTH = 10.0    # pseudo-observations for policy smoothing
 K_RATE = 50.0      # pseudo-observations for shot-rate smoothing
+NOSHOT_T_EDGES = [1, 2, 3, 5, 8, 12, 23]   # no-shot rate groups: t = 1, 2, 3, 4-5, 6-8, 9-12, 13-23
 
 _CLEAN = """
     JOIN staging.game_quality q USING (game_id)
@@ -117,7 +118,7 @@ def fetch_data(seasons: list[str]) -> dict[str, pd.DataFrame]:
                 JOIN staging.possessions p USING (game_id, poss_num)
                 WHERE e.etype = 'fg' AND e.team_id = p.offense_team_id {_CLUTCH}
                 ORDER BY e.game_id, e.poss_num, e.event_num)
-            SELECT p.season, p.first_attempt_value AS shot_value, p.first_attempt_clock AS clock,
+            SELECT p.season, p.game_id, p.first_attempt_value AS shot_value, p.first_attempt_clock AS clock,
                    CASE WHEN p.off_action = 'hold' THEN 'late' ELSE 'normal' END AS tempo,
                    (p.first_fga_clock IS NULL OR p.first_fga_clock < p.first_attempt_clock) AS fouled,
                    coalesce(f.shot_made, false) AS fg_made
@@ -137,19 +138,19 @@ def fetch_data(seasons: list[str]) -> dict[str, pd.DataFrame]:
               AND e.etype = 'ft' AND e.ft_of = 1 AND e.ft_kind = 'normal'
               AND e.ft_foul_subtype = 'Shooting' AND e.team_id = p.offense_team_id""",
         "fts": f"""
-            SELECT p.season, e.shot_made AS made, (p.def_action <> 'defend') AS intentional
+            SELECT p.season, p.game_id, e.shot_made AS made, (p.def_action <> 'defend') AS intentional
             FROM staging.events e
             JOIN staging.clutch_possessions p USING (game_id, poss_num) {_CLEAN}
               AND e.etype = 'ft' AND e.ft_kind = 'normal' AND e.team_id = p.offense_team_id""",
         "rebounds": f"""
-            SELECT p.season, e.rebound_shot_value AS v, (e.rebound_kind = 'off') AS off
+            SELECT p.season, p.game_id, e.rebound_shot_value AS v, (e.rebound_kind = 'off') AS off
             FROM staging.events e
             JOIN staging.clutch_possessions p USING (game_id, poss_num) {_CLEAN}
               AND e.etype = 'rebound' AND e.rebound_kind IN ('off', 'def')""",
         # last 2:00, margin within 15: wider than "clutch" so the policy covers every
         # margin the simulator can reach
         "poss": f"""
-            SELECT p.season, p.start_clock, p.margin_start, p.shot_clock_off, p.off_action,
+            SELECT p.season, p.game_id, p.start_clock, p.margin_start, p.shot_clock_off, p.off_action,
                    p.def_action, p.first_attempt_value, p.first_attempt_clock,
                    p.secs_to_attempt, p.secs_to_def_foul, p.duration, p.ftg_def_start,
                    p.end_reason, p.tov, p.first_def_foul_before_fga
@@ -170,10 +171,15 @@ def fetch_data(seasons: list[str]) -> dict[str, pd.DataFrame]:
     return out
 
 
-def estimate(data: dict[str, pd.DataFrame], weights: dict[str, float]) -> dict:
+def estimate(data: dict[str, pd.DataFrame], weights: dict[str, float],
+             game_mult: pd.Series | None = None) -> dict:
+    """Fit every simulator rate. `game_mult` (game_id -> count) reweights whole games, which is
+    how the bootstrap resamples games without refetching."""
     for df in data.values():
         if "season" in df:
             df["w"] = df["season"].map(weights).fillna(0.0)
+            if game_mult is not None and "game_id" in df:
+                df["w"] *= df["game_id"].map(game_mult).fillna(0.0).to_numpy()
 
     # ---- shooting ---------------------------------------------------------------
     s = data["shots"]
@@ -235,6 +241,22 @@ def estimate(data: dict[str, pd.DataFrame], weights: dict[str, float]) -> dict:
             rates.append(_wmean(is_to[cs.m == mc], cs.w[cs.m == mc], p_band, K_RATE))
         p_to[str(sc)] = rates
 
+    # no shot before the buzzer: with a few seconds left, a team that needs to score often can't
+    # get a shot off. Part of the environment, so it applies to every policy. Measured on teams
+    # tied or down 1-3 (one shot can still tie or win; teams down 7+ late often concede), by
+    # possession start, in the same t index the solver uses (floor, at least 1)
+    tries = defend[defend.margin_start.between(-3, 0) & defend.sc_off
+                   & defend.off_action.isin(["shoot2", "shoot3", "hold", "run_out_clock"])]
+    t_try = np.clip(np.floor(tries.start_clock.to_numpy()), 1, 23)
+    grp = np.searchsorted(NOSHOT_T_EDGES, t_try)
+    is_ns = (tries.off_action == "run_out_clock").to_numpy()
+    p_noshot = np.zeros(T_MAX + 1)
+    t_all = np.arange(1, 24)
+    g_all = np.searchsorted(NOSHOT_T_EDGES, t_all)
+    for g in np.unique(g_all):
+        sel = grp == g
+        p_noshot[t_all[g_all == g]] = _wmean(is_ns[sel], tries.w.to_numpy()[sel]) if sel.any() else 0.0
+
     dur_norm = {}
     for v in (2, 3):
         dur_norm[v] = {}
@@ -252,12 +274,16 @@ def estimate(data: dict[str, pd.DataFrame], weights: dict[str, float]) -> dict:
     dur_foul = _pmf(np.ceil(fouls.secs_to_def_foul), fouls.w, 1, MAX_FOUL_DUR)
 
     # offense policy: what coaches choose when not fouled first
-    o = defend[defend.off_action.isin(["shoot2", "shoot3", "hold", "run_out_clock"])].copy()
+    # (running out the clock is a choice only for a team that is ahead; trailing or tied, a
+    # possession with no shot is the no-shot event above, not a decision)
+    o = defend[defend.off_action.isin(["shoot2", "shoot3", "hold", "run_out_clock"])
+               & ~((defend.off_action == "run_out_clock") & (defend.margin_start <= 0))].copy()
     hold_cat = "hold" + o.first_attempt_value.fillna(2).astype(int).astype(str)
     o["cat"] = np.where(o.off_action == "hold", hold_cat,
                         np.where(o.off_action == "run_out_clock", "run_out", o.off_action))
     pol_off = _smoothed_policy(o, OFF_ACTIONS)
     pol_off[24:, :, OFF_ACTIONS.index("run_out")] = 0.0  # can't run out the clock with the shot clock on
+    pol_off[:, : M_MAX + 1, OFF_ACTIONS.index("run_out")] = 0.0   # trailing or tied: not a choice
     pol_off /= pol_off.sum(axis=-1, keepdims=True)
 
     # defense policy: P(intentional foul | time, margin, defense has a foul to give)
@@ -283,6 +309,7 @@ def estimate(data: dict[str, pd.DataFrame], weights: dict[str, float]) -> dict:
         "dur_turnover": dur_to, "dur_foul": dur_foul,
         "policy_off": pol_off.round(6).tolist(), "policy_def": pol_def.round(6).tolist(),
         "p_inc_foul": p_inc.round(6).tolist(), "dur_inc_foul": dur_inc,
+        "p_noshot": p_noshot.round(6).tolist(),
         "ot_win": 0.5,
         "counts": {
             "shot_attempts": len(s), "free_throws": len(ft), "rebounds": len(rb),

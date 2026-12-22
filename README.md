@@ -4,7 +4,7 @@ An RL agent that learns what to do in the last 2 minutes of close NBA games (sho
 
 A "clutch" situation here is the last 2:00 of the 4th quarter or overtime with the score within 6 points. See [PLAN.md](PLAN.md) for the full roadmap: data, simulator, value iteration and Q-learning, evaluation, a Streamlit dashboard, then a Deep Q-Network on Azure ML.
 
-**Status:** weeks 1 (data) and 2 (simulator and agents) are done. The simulator passes its validation gate on a held-out season. Week 3 (evaluation against coaches) is next.
+**Status:** Phase 1 (weeks 1 to 3) is done: data, a simulator that passes its validation gate on a held-out season, exact and Q-learning agents, and the evaluation against real coaches with a dashboard. Inside the simulator the optimal policy is worth about 1.2 wins per team per season ([results/RESULTS.md](results/RESULTS.md)). The dashboard is ready to deploy to Azure Container Apps.
 
 ## Data
 
@@ -85,6 +85,7 @@ State: seconds left (0–120), score margin, possession, and each team's foul to
 - and-ones, FT% (intentional-foul trips separately), offensive rebounds after missed 2s, 3s and FTs,
 - turnover rate by offense margin (a team up 10 lets the shot clock run out),
 - **incidental fouls**: when the defense has no foul to give, it still fouls before any shot at an empirical rate by time and margin, for coaches and the agent alike,
+- **no shot before the buzzer**: with a few seconds left a team that needs to score often can't get a shot off (62% of possessions that start with under 2 s, 6% with 3 s, under 2% after 5 s, measured on teams tied or down 1 to 3). It applies to every policy, so the agent gets no credit for always getting a shot away,
 - possession lengths, time to an intentional foul, and the coach policies, smoothed hierarchically.
 
 [`model.py`](src/clutch/sim/model.py) solves it exactly by backward induction (every event takes at least a second, so one pass from t = 1 to 120 is exact). [`env.py`](src/clutch/sim/env.py) is the same model as a Monte Carlo simulator, and a test checks that the two agree.
@@ -96,7 +97,7 @@ For every real game, the first possession that starts inside the last 2:00 of th
 | Held-out 2025-26 (432 games) | |
 |---|---|
 | Actual win rate, team with the ball | 50.2% |
-| Simulator | 48.7% (−1.5 pp; gate: within 2) |
+| Simulator | 48.8% (−1.5 pp; gate: within 2) |
 | Brier score: simulator / historical lookup | 0.1568 / 0.1572 |
 | Margin rows inside the 95% interval | 12 of 13 |
 
@@ -114,28 +115,61 @@ Exact backward induction gives the win probability of every action in every stat
 
 | Situation | Optimal | Win % optimal / coach |
 |---|---|---|
-| Up 3, on defense, 10 s | foul | 96.4% / 92.7% (coaches foul 32% of the time) |
-| Down 3, ball, 30 s | shoot a 3 at normal pace | 15.4% / 11.4% |
-| Down 1, ball, 15 s | shoot a 2 now, don't hold | 48.4% / 37.6% |
-| Tied, ball, 20 s | shoot a 2 now; holding is a near-tie | 68.7% vs 68.2% for holding |
+| Up 3, on defense, 10 s | foul | 96.6% / 92.5% (coaches foul 35% of the time) |
+| Down 3, ball, 30 s | shoot a 3 at normal pace | 15.3% / 12.1% |
+| Down 1, ball, 15 s | shoot a 2 now, don't hold | 45.4% / 37.6% |
+| Tied, ball, 20 s | shoot a 2 now | 67.2% vs 65.4% for holding |
 
 ![optimal policy](results/figures/optimal_policy.png)
 
-Adding the 2025-26 season to the fit changes none of the 5,263 clear decisions (those where the best action is at least 1 pp better).
+Adding the 2025-26 season to the fit changes none of the 5,253 clear decisions (those where the best action is at least 1 pp better).
 
 ### Q-learning
 
-A tabular Q-learning agent learns from simulated games only, never from the model's equations, and is scored against the exact answer ([results/QLEARNING.md](results/QLEARNING.md)). After 10 million episodes (23 minutes):
+A tabular Q-learning agent learns from simulated games only, never from the model's equations, and is scored against the exact answer ([results/QLEARNING.md](results/QLEARNING.md)). After 10 million episodes (16 minutes):
 
 | | |
 |---|---|
-| Agreement with the exact policy, clear decisions | 89.2% |
-| Mean win probability lost per decision (regret) | 0.15 pp |
+| Agreement with the exact policy, clear decisions | 90.4% |
+| Mean win probability lost per decision (regret) | 0.14 pp |
 | Mean \|Q − Q*\| | 0.0065 |
 
 ![Q-learning convergence](results/figures/qlearning_convergence.png)
 
-The decisions it still gets wrong are mostly in close games (88% within 2 points), where each simulated game is nearly a coin flip and the best action's edge is small. The first version used exploring starts with a random state but an ε-greedy first action. Its agreement peaked at 86% and then slid back to 81% once ε hit its floor, because rarely chosen actions stopped being updated. Randomizing the first action as well fixed it. The exact solver produces the whole table in 0.3 seconds, which is why it is the reference policy for Phase 1 and why the DQN waits for Phase 2's state, which is too rich to enumerate.
+The decisions it still gets wrong are mostly in close games (84% within 2 points), where each simulated game is nearly a coin flip and the best action's edge is small. The first version used exploring starts with a random state but an ε-greedy first action. Its agreement peaked at 86% and then slid back to 81% once ε hit its floor, because rarely chosen actions stopped being updated. Randomizing the first action as well fixed it. The exact solver produces the whole table in about 0.1 seconds, which is why it is the reference policy for Phase 1 and why the DQN waits for Phase 2's state, which is too rich to enumerate.
+
+## Evaluation against real coaches (week 3)
+
+Every number here is measured inside the simulator, so it is an upper bound on what a real team would gain ([results/EVALUATION.md](results/EVALUATION.md); intervals are 95% bootstrap intervals over games, 100 refits).
+
+**The optimal policy is worth about 1.2 wins per team per season.** One team switches policy at the first close state inside 2:00 while its opponent keeps playing like real coaches. 35% of regular-season games reach that state.
+
+| Policy | Win % in games close at 2:00 | Wins per team per 82 games, vs real coaches |
+|---|---|---|
+| Optimal | 54.3% | +1.23 (1.17 to 1.31) |
+| Real coaches | 50.0% | reference |
+| Always shoot 2 right away | 51.5% | +0.44 (0.32 to 0.55) |
+| Never foul | 50.3% | +0.08 (0.06 to 0.09) |
+| Always shoot 3 right away | 46.3% | −1.06 (−1.26 to −0.81) |
+| Always foul when trailing | 45.7% | −1.24 (−1.32 to −1.16) |
+| Random | 37.6% | −3.55 (−3.77 to −3.40) |
+
+**Where the wins go.** Scoring every real clutch decision against the optimal action gives the same answer a second way: 1.11 wins lost per team per season (1.06 to 1.18), two thirds of it with the ball. The costliest habits:
+
+- **Not fouling when up 3 in the last 12 seconds.** Coaches foul 24% of the time; the model says always. That costs 0.12 wins per team per season, the largest single leak.
+- **Shooting 3s when down 1 late.** Coaches take a 3 on 29% of those possessions; a 2 wins the game just the same and goes in far more often (0.11 wins).
+- **Holding for the last shot when tied with 13 to 60 seconds left.** The model prefers shooting now (when ahead it is closer to a toss-up). Part of that is selection bias: held possessions end in late, contested shots (see the caveats).
+- **Fouling when down 1 or 2 with 13 to 24 seconds left**, instead of defending and getting the ball back with a chance to win.
+
+![where wins are lost](results/figures/regret_map.png)
+
+**Warriors case study (2023-24 to 2025-26).** Shrunk toward the league, the Warriors' rates were close to average except offensive rebounding (31.3% against 29.9%). Their optimal policy barely moves: it differs from the league's in under 1% of the states they faced. It does not shift toward 3s (34% of their clutch shot decisions, against 33% with league rates), while the Warriors actually took a 3 on 47% of them, more than the rest of the league (42%). Their real decisions cost 1.19 wins per 82 games (0.90 to 1.59), against a league average of 1.06; the intervals overlap.
+
+![Warriors policy shift](results/figures/gsw_policy_shift.png)
+
+**Dashboard.** [`app/dashboard.py`](app/dashboard.py) (Streamlit) takes a game state (seconds, margin, possession, fouls to give, league or Warriors). It shows the best action, every action's win probability with its bootstrap band and the share of refits that agree, and what real teams did in similar states. It reads precomputed tables in `app/data/`, so it needs no database and answers instantly. It is packaged for Azure Container Apps ([`app/Dockerfile`](app/Dockerfile), [`infra/dashboard.bicep`](infra/dashboard.bicep), setup in [infra/README.md](infra/README.md#dashboard-week-3)).
+
+**Caveats.** The gains assume the simulator is right, and the policy is optimal for the simulator. Make rates come from the shots teams chose to take, which favors 3s and quick shots where the model recommends them. Team rates are shrunk, so team policies are conservative. Shooter, matchup, play call and court position are not modeled; a last-second heave is a 3 by necessity.
 
 ## Quickstart
 
@@ -154,14 +188,31 @@ python -m clutch.eval.validate      # validation gate → results/VALIDATION.md
 python -m clutch.eval.policy        # optimal policy → results/POLICY.md
 python -m clutch.agents             # Q-learning vs. the exact solution → results/QLEARNING.md
 python -m clutch.sim.params --include-holdout --out data/processed/sim_params_full.json   # for future games
+python -m clutch.eval.compare       # policy comparison + bootstrap → results/EVALUATION.md, app/data/ (~15 min)
 pytest -q
+
+pip install -e ".[dashboard]"
+streamlit run app/dashboard.py      # http://localhost:8501
 ```
 
 To use **Azure** (Blob Storage plus PostgreSQL Flexible Server, defined in Bicep), see [infra/README.md](infra/README.md).
 
 ## Decision labels and the audit
 
-Each clutch possession is labeled with the defense's choice (`foul_trailing`, `foul_up3`, `defend`) and the offense's choice (`shoot2`, `shoot3`, `hold`, `run_out_clock`, `turnover`, `other`). The heuristics are documented in [`sql/02_staging.sql`](sql/02_staging.sql). To check them, `python -m clutch.audit sample` draws a stratified sample of 135 possessions from all ten seasons, with their play-by-play text, into [`audit/label_audit.csv`](audit/label_audit.csv). Once it's hand-labeled, `python -m clutch.audit score` reports precision. The target is at least 90%, before the week-3 comparison with coaches.
+Each clutch possession is labeled with the defense's choice (`foul_trailing`, `foul_up3`, `defend`) and the offense's choice (`shoot2`, `shoot3`, `hold`, `run_out_clock`, `turnover`, `other`). The heuristics are documented in [`sql/02_staging.sql`](sql/02_staging.sql). `python -m clutch.audit sample` drew a stratified sample of 135 possessions from all ten seasons, with their play-by-play text, into [`audit/label_audit.csv`](audit/label_audit.csv), and every one was labeled by hand. `python -m clutch.audit score` compares the hand labels with the labeler.
+
+The first labeler fell short on one class: only 57% of its `hold` labels were right, because short possessions that ended in a forced late shot were counted as holds. The notes in the audit also pointed to missed take fouls, fouls on the inbound, and penalty fouls followed by an offensive rebound. Labeler v2 fixes these:
+
+| Label | Precision v1 | Precision v2 |
+|---|---|---|
+| foul_trailing | 97% | 97% (34/35) |
+| foul_up3 | 100% | 100% (21/21) |
+| shoot2 | 100% | 100% |
+| shoot3 | 100% | 100% (27/27) |
+| hold | 57% | 100% (16/16) |
+| other | 100% | 100% (13/13) |
+
+v2 was tuned on the same sample, so its precision is optimistic; a fresh sample would confirm it: `python -m clutch.audit sample --seed 11 --path audit/label_audit_2.csv`, label it, then `python -m clutch.audit score --path audit/label_audit_2.csv`. `python -m clutch.audit refresh` rewrites the predicted columns with the current labeler and keeps the original ones as `*_at_sampling`.
 
 ## Repo layout
 
@@ -171,10 +222,12 @@ src/clutch/parse/    event normalization, possession state machine
 src/clutch/db.py     Postgres loader (COPY) + SQL runner
 src/clutch/sim/      parameter fitting, exact solver, Monte Carlo simulator
 src/clutch/agents/   tabular Q-learning
-src/clutch/eval/     validation gate, optimal-policy report
+src/clutch/eval/     validation gate, optimal-policy report, policy comparison, decision regrets,
+                     team-specific rates (Warriors case study)
 src/clutch/audit.py  label audit
+app/                 Streamlit dashboard (reads only app/data/), Dockerfile
 sql/                 schema, staging views, marts
-results/             reports and figures
-infra/               Azure Bicep + setup guide
-tests/               unit tests (synthetic games and parameters) + data-quality tests
+results/             reports and figures (RESULTS.md is the summary)
+infra/               Azure Bicep (data platform, dashboard hosting) + setup guide
+tests/               unit tests (synthetic games and parameters, dashboard data layer) + data-quality tests
 ```
