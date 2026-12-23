@@ -90,9 +90,12 @@ with left:
                alt.Tooltip("hi_pct:Q", title="95% band to", format=".1f"),
                alt.Tooltip("behind_pp:Q", title="Behind best (pp)", format=".2f"),
                alt.Tooltip("p_best_pct:Q", title="Refits where best (%)", format=".0f")]
+    # Start the bars at the left edge of the zoomed x-axis (x2), not at 0: bars that run past the plot
+    # break the fit-to-width layout, which then cuts off the action names and the axis title.
     bars = alt.Chart(v).mark_bar(cornerRadiusEnd=4, height=22).encode(
         x=alt.X("win_pct:Q", title="win probability (%)", scale=alt.Scale(domain=[x_lo, x_hi], nice=False),
                 axis=alt.Axis(grid=True, gridColor="#e6e6e6", domain=False)),
+        x2=alt.X2Datum(x_lo),
         y=enc_y,
         color=alt.Color("kind:N", scale=alt.Scale(domain=["best", "other"], range=[BLUE, GRAY]),
                         legend=None),
@@ -121,13 +124,13 @@ with right:
         return pd.DataFrame({"choice": names, "share": sh.values, "group": group})
 
     seasons = f"{meta['fit_seasons'][0]} to {meta['fit_seasons'][-1]}"
-    rows = [_rows(shares, f"All teams, {seasons} (n = {n:,})")]
+    rows = [_rows(shares, f"All teams (n = {n:,}), {seasons}")]
     if team == "gsw":
         g_shares, g_n = core.similar_decisions(dec, s, team_id=meta["gsw_team_id"],
                                                seasons=meta["gsw_seasons"])
         if g_n:
             g_seasons = f"{meta['gsw_seasons'][0]} to {meta['gsw_seasons'][-1]}"
-            rows.append(_rows(g_shares, f"Warriors, {g_seasons} (n = {g_n})"))
+            rows.append(_rows(g_shares, f"Warriors (n = {g_n:,}), {g_seasons}"))
     st.caption(f"Possessions with the same margin and possession, starting within ±{w} s of this moment "
                "(last 2:00 of the 4th quarter or overtime). The labels come from play-by-play.")
     if n == 0:
@@ -141,11 +144,13 @@ with right:
             y=alt.Y("choice:N", sort=None, title=None, axis=alt.Axis(labelLimit=200)),
             yOffset=alt.YOffset("group:N"),
             color=alt.Color("group:N", scale=alt.Scale(range=[BLUE, "#f47230"]),
-                            legend=alt.Legend(orient="bottom", title=None, direction="vertical")),
+                            legend=alt.Legend(orient="bottom", title=None, direction="vertical", labelLimit=0,
+                                              labelExpr="split(datum.label, ', ')")),  # seasons on line 2
             tooltip=[alt.Tooltip("group:N", title="Who"), alt.Tooltip("choice:N", title="Choice"),
                      alt.Tooltip("share:Q", title="Share", format=".0%")])
-        st.altair_chart(chart.properties(height=40 * cd.choice.nunique() + 60).configure_view(strokeWidth=0),
-                        width="stretch")
+        # The height includes the axis and the two-line legend entries; too short and action names drop out.
+        height = 40 * cd.choice.nunique() + 80 + 40 * len(rows)
+        st.altair_chart(chart.properties(height=height).configure_view(strokeWidth=0), width="stretch")
     mix = core.coach_mix(tab, s)
     mix = mix[mix >= 0.01].sort_values(ascending=False)
     st.caption("The simulator's smoothed coach policy here: "
