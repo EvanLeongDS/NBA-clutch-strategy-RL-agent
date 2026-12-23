@@ -1,4 +1,4 @@
-"""Both dashboard pages run, using the data committed in app/data/."""
+"""Every dashboard page runs, using the data committed in app/data/."""
 
 import sys
 from pathlib import Path
@@ -112,3 +112,68 @@ def test_another_division_lists_only_its_teams():
     assert not a.exception and "League average" in a.caption[0].value
     assert [x.split()[-1] for x in a.selectbox(key="team_Atlantic Division").options] == [
         "average", "Celtics", "Nets", "Knicks", "76ers", "Raptors"]
+
+
+@pytest.mark.parametrize("group", ["Eastern Conference", "Western Conference"])
+def test_every_team_has_a_report(group):
+    import core
+    teams = core.load_teams()["teams"]
+    a = page("team_report.py")
+    a.selectbox(key="report_group").set_value(group).run()
+    seen = set()
+    for k in core.team_groups(teams)[group]:
+        a.selectbox(key=f"report_team_{group}").set_value(k).run()
+        assert not a.exception and a.title[0].value.startswith(teams[k]["name"])
+        assert "Head coach" in a.caption[0].value
+        costly = a.table[0].value
+        assert len(costly) == 10 and costly.cost.astype(float).is_monotonic_decreasing
+        assert len(a.dataframe[1].value) == 30
+        seen.add(tuple(m.value for m in a.metric))
+    assert len(seen) == 15
+
+
+def test_costliest_decisions_can_be_limited_to_the_playoffs():
+    a = page("team_report.py")
+    a.selectbox(key="report_group").set_value("Southwest Division").run()
+    a.selectbox(key="report_team_Southwest Division").set_value("sas").run()
+    a.select_slider(key="report_seasons").set_value(("2023-24", "2025-26")).run()
+    assert "Regular season" in set(a.table[0].value.game)
+    a.toggle(key="report_playoffs").set_value(True).run()
+    t = a.table[0].value
+    assert not a.exception and "Regular season" not in set(t.game)
+    assert t.cost.astype(float).is_monotonic_decreasing
+    x = t[t.game == "Finals, Game 4"].iloc[0]               # shooting with 11 s left, up 1 in New York
+    assert (x.date, x.opponent, x["best choice"]) == ("Jun 10, 2026", "Knicks", "Keep the ball")
+    a.select_slider(key="report_seasons").set_value(("2023-24", "2023-24")).run()
+    assert not a.exception and "No playoff decisions" in a.info[-1].value
+
+
+def test_team_report_says_when_there_are_too_few_games():
+    a = page("team_report.py")
+    for season in ("2016-17", "2026-27"):
+        a.select_slider(key="report_seasons").set_value((season, season)).run()
+        assert not a.exception and season in a.caption[0].value
+
+
+def test_coach_rankings():
+    import coaching
+    a = page("coach_rankings.py")
+    assert not a.exception
+    t = a.dataframe[0].value
+    assert list(t["rank"]) == list(range(1, len(t) + 1)) and t.score.is_monotonic_decreasing
+    assert (t.games >= 40).all() and "Steve Kerr" in set(t.coach)
+    a.selectbox(key="one_coach").set_value("Steve Kerr").run()
+    assert not a.exception and a.metric[0].value.endswith(f"of {len(t)}")
+    a.checkbox[0].check().run()
+    now = a.dataframe[0].value
+    assert not a.exception and set(now.coach) <= set(coaching.load()[2]["current"].values())
+    assert list(now["rank"]) == list(range(1, len(now) + 1)) and len(now) < len(t)
+
+
+def test_coach_rankings_with_little_data():
+    a = page("coach_rankings.py")
+    a.select_slider(key="coach_seasons").set_value(("2016-17", "2016-17")).run()
+    a.slider[0].set_value(150).run()
+    assert not a.exception and "Lower the minimum" in a.info[0].value
+    a.slider[0].set_value(10).run()
+    assert not a.exception and len(a.dataframe[0].value) > 3

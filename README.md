@@ -163,7 +163,8 @@ Every number here is measured inside the simulator, so it is an upper bound on w
 - **Not fouling when up 3 in the last 12 seconds.** Coaches foul 24% of the time; the model says always. That costs 0.12 wins per team per season, the largest single leak.
 - **Shooting 3s when down 1 late.** Coaches take a 3 on 29% of those possessions; a 2 wins the game just the same and goes in far more often (0.11 wins).
 - **Holding for the last shot when tied with 13 to 60 seconds left.** The model prefers shooting now (when ahead it is closer to a toss-up). Part of that is selection bias: held possessions end in late, contested shots (see the caveats).
-- **Fouling when down 1 or 2 with 13 to 24 seconds left**, instead of defending and getting the ball back with a chance to win.
+
+**Correction (December 2026).** This list used to include fouling when down 1 or 2 with 13 to 24 seconds left. That was wrong: with the shot clock off, a team that does not foul lets the leader run out the clock. The model rated defending higher because the teams that "defended" in the data mostly got a steal or an early shot before they could foul. When neither came within 8 seconds, teams down 1 to 3 won 0 of 24. The dashboard and the coach ranking correct for this. The simulators and the network are not refit yet, so the numbers in this README and in the reports still include it: without it, the 1.11 wins lost would be about 0.99, and the best policy's gain per close game about 3.9 points instead of 4.3.
 
 ![where wins are lost](results/figures/regret_map.png)
 
@@ -219,6 +220,21 @@ These gains are upper bounds, like those of Phase 1. The largest assumption is h
 
 Public play-by-play does not say when a team plays zone. Of the three options in PLAN.md §7.5 this project uses the third, zone as a scenario to vary: labeled possessions (Synergy) are paid, and team-level zone rates would say nothing about the possession at hand. Down 2 with 10 seconds left it changes the answer: a 2 is 1.2 points better against a normal defense, and a 3 is 0.7 points better against a zone that gives up 20% more looks from three.
 
+### Teams and coaches in the last two minutes
+
+Two dashboard pages show what teams really do in these situations, for any range of seasons including the one being played:
+
+- **Team report:** the record in close games against what the score, clock and ball at 2:00 predict, points per possession, what the team chooses in six typical spots next to everyone else and the model, how often it is right, and its ten costliest decisions, with a switch for the playoffs only.
+- **Coach rankings:** every head coach since 2016-17, ranked by wins per 82 games from better or worse decisions than that season's average coach would make in the same situations.
+
+**Read the ranking with care.** Over a career the difference between coaches is real but small: 0.2 wins per season between first and last, while every team gives up about 1. Most coaches cannot be told apart, and one season says almost nothing, so scores are pulled toward average and shown with their range. The ranking, the checks and the caveats are in [results/COACHES.md](results/COACHES.md). The code is [`eval/coaches.py`](src/clutch/eval/coaches.py) and [`app/coaching.py`](app/coaching.py).
+
+### Live games
+
+The dashboard's *Live games* page follows the games being played. When one is in the clutch (2:00 or less left in the 4th quarter or overtime, score within 6), it opens by itself and shows, every 3 seconds, the best choice for both teams or for the one you follow: each option's win probability, what to do as the clock runs, the win probability so far, and the advice at every play. Any finished game can be replayed the same way.
+
+It reads ESPN's public scoreboard and play-by-play ([`app/live.py`](app/live.py)) and works out who has the ball, fouls to give, timeouts and the ten players on the floor. Checked on 56 finished games against the possessions parsed from stats.nba.com, the ball, score and clock agree in 521 of 530 states, fouls to give in all of those, and lineups in 580 of 583. The feed is unofficial and runs behind the arena. In the last 5 seconds the network is too optimistic about a team that trails by a point or two and has the ball, and the page says so.
+
 ### Dashboard, by lineup
 
 The first page of the dashboard: pick two teams and the five players on each side, and the recommendation follows at once. The player menus list each team's current roster, with injured players marked. It warns when a lineup is unlike the ones the network was trained on, and when the best options are too close to call.
@@ -270,6 +286,8 @@ python -m clutch.eval.compare2 run                      # DQN vs Phase 1 vs coac
 python -m clutch.eval.compare2 sensitivity              # zone defense, how fast a shot can be found
 python -m clutch.eval.compare2 report                   # → results/EVALUATION_V2.md
 python -m clutch.eval.bundle                            # network and ratings → app/data/
+python -m clutch.eval.coaches build                     # team report and coach rankings → app/data/ (seconds)
+python -m clutch.eval.coaches report                    # → results/COACHES.md
 ```
 
 To use **Azure** (Blob Storage plus PostgreSQL Flexible Server, defined in Bicep), see [infra/README.md](infra/README.md).
@@ -280,11 +298,12 @@ To use **Azure** (Blob Storage plus PostgreSQL Flexible Server, defined in Bicep
 python -m clutch.update             # about a minute on a normal day; then reload the page
 ```
 
-This brings player ratings, rosters and injuries up to today, so the lineup page lists the players each team has now, with trades and injuries included:
+This brings player ratings, rosters and injuries up to today, so the lineup page lists the players each team has now, with trades and injuries included. It also adds the newest games to the team report and the coach rankings:
 
 | What | Source |
 |---|---|
 | This season's games, play-by-play, minutes and rosters | stats.nba.com, through `nba_api` |
+| Head coaches, checked every few days | stats.nba.com. A new one is counted from the day it is noticed; past changes are in [`coaches.csv`](src/clutch/features/coaches.csv) |
 | Injuries (Out, Day-To-Day) | ESPN's public JSON feed. It is unofficial, so if it is down the update goes on without it and the page says so |
 
 - **Only the ratings move.** The simulator, the outcome models and the network stay fit on completed seasons, and this season's games are stored in separate files, so every validation number can still be reproduced. When the season ends, move `CURRENT_SEASON` into `SEASONS` in [`config.py`](src/clutch/config.py) and refit.
@@ -316,15 +335,18 @@ v2 was tuned on the same sample, so its precision is optimistic; a fresh sample 
 src/clutch/ingest/   nba_api download + cache, Azure Blob upload
 src/clutch/parse/    event normalization, possession state machine
 src/clutch/db.py     Postgres loader (COPY) + SQL runner
-src/clutch/features/ lineups, possession segments, player and team ratings, outcome models (Phase 2)
+src/clutch/features/ lineups, possession segments, player and team ratings, outcome models (Phase 2),
+                     decision labels without the database, who coached when
 src/clutch/sim/      parameter fitting, exact solver, Monte Carlo simulator; v2 with real lineups
                      (params2, matchup, model2, vec_env) and its Gymnasium environment (gym_env)
 src/clutch/agents/   tabular Q-learning, DQN, Stable-Baselines3 baseline
 src/clutch/eval/     validation gates, optimal-policy report, policy comparisons, decision regrets,
-                     team-specific rates (Warriors case study, all 30 teams), the DQN's validation ladder
+                     team-specific rates (Warriors case study, all 30 teams), the DQN's validation ladder,
+                     decision scores of teams and coaches
 src/clutch/audit.py  label audit
 src/clutch/update.py this season's games, rosters and injuries for the dashboard
-app/                 Streamlit dashboard: by lineup and by team (reads only app/data/), Dockerfile
+app/                 Streamlit dashboard: by lineup, live games, by team, team report, coach rankings (reads
+                     only app/data/, and ESPN's feed for live games), Dockerfile
 sql/                 schema, staging views, marts
 results/             reports and figures (RESULTS.md is the summary)
 infra/               Azure Bicep (data platform, dashboard hosting, Azure ML), training and sweep jobs, setup guide

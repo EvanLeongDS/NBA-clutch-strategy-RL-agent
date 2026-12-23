@@ -1,6 +1,6 @@
 """Bring the dashboard up to date with the season being played.
 
-    python -m clutch.update              # new games, ratings, rosters, injuries -> app/data/
+    python -m clutch.update              # new games, ratings, rosters, injuries, coaches -> app/data/
     python -m clutch.update --offline    # rebuild from what is already downloaded
 
 Sources
@@ -25,7 +25,7 @@ from datetime import date
 import pandas as pd
 
 from clutch import config
-from clutch.features import players
+from clutch.features import coaches, players
 from clutch.features.current import Ratings, season_players
 from clutch.features.segments import ZONES
 from clutch.ingest import fetch
@@ -36,6 +36,7 @@ log = logging.getLogger(__name__)
 SEASON, REGULAR = config.CURRENT_SEASON, "Regular Season"
 P = config.PROCESSED_DIR
 GAMES, EVENTS = P / "games_current.parquet", P / "events_current.parquet"
+POSSESSIONS, QUALITY = P / "possessions_current.parquet", P / "dq_current.parquet"
 PLAYERS_NOW, TEAMS_NOW = P / "player_now.parquet", P / "team_now.parquet"
 ROSTERS = config.RAW_DIR / "rosters" / f"{SEASON}.json.gz"
 INJURIES = config.RAW_DIR / "injuries" / f"{SEASON}.json.gz"
@@ -76,16 +77,17 @@ def parse(workers: int) -> pd.DataFrame:
     """Parse this season's games that are not parsed yet. Returns the games used for ratings."""
     games = build_games_table([SEASON])
     games = games[games.game_id.isin([g for _, g in finished_games()])]
-    done = pd.read_parquet(EVENTS) if EVENTS.exists() else None
-    have = set(done.game_id) if done is not None else set()
+    files = (EVENTS, POSSESSIONS, QUALITY)
+    done = [pd.read_parquet(f) for f in files] if all(f.exists() for f in files) else None
+    have = set(done[0].game_id) if done else set()
     todo = [(r.season, r.game_id, r.home_team_id, r.away_team_id) for r in games.itertuples()
             if r.game_id not in have and fetch.game_file("pbp", r.season, r.game_id).exists()]
     log.info("parsing %d new games (%d already parsed)", len(todo), len(have))
-    frames = [] if done is None else [done]
     if todo:
         with ProcessPoolExecutor(max_workers=min(workers, len(todo))) as ex:
-            frames += [ev for ev, _, _ in ex.map(parse_game, todo, chunksize=20)]
-        pd.concat(frames, ignore_index=True).to_parquet(EVENTS, index=False)
+            ev, poss, dq = zip(*ex.map(parse_game, todo, chunksize=20), strict=True)
+        for i, new in enumerate((ev, poss, [pd.DataFrame(dq)])):
+            pd.concat([done[i], *new] if done else new, ignore_index=True).to_parquet(files[i], index=False)
     ev = pd.read_parquet(EVENTS, columns=["game_id", "is_home", "points"])
     # the same test the main pipeline applies: points summed from the events equal the final score
     pts = ev.assign(home=ev.points.where(ev.is_home == True, 0), away=ev.points.where(  # noqa: E712
@@ -171,6 +173,10 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     if not args.offline:
         download()
+        try:
+            coaches.refresh(date.today())
+        except Exception as exc:      # the pages still work with the coaches on file
+            log.warning("could not check for new head coaches (%s)", type(exc).__name__)
     games = parse(args.workers)
     today = games.game_date.max() + pd.Timedelta(days=1)
     p, t = ratings(games, today)
@@ -178,6 +184,10 @@ def main() -> None:
     t.to_parquet(TEAMS_NOW, index=False)
     from clutch.eval.bundle import write_ratings  # bundle imports this module
     write_ratings(*current())
+    if (P / "possessions.parquet").exists() and (P / "sim_params_full.json").exists():
+        from clutch.eval.coaches import build  # the team report and the coach rankings
+
+        build()
 
 
 if __name__ == "__main__":

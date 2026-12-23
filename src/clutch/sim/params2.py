@@ -3,12 +3,16 @@
     python -m clutch.sim.params2                    # 2025-26 held out (for the validation gate)
     python -m clutch.sim.params2 --include-holdout  # all ten seasons (for the DQN and dashboard)
 
-From v1 (sim_params*.json): coach policies, turnover rates by margin, incidental fouls, time to a foul.
+From v1 (sim_params*.json): coach policies, turnover rates by margin, incidental fouls, time to a foul, how
+a chase ends, rebound times and what follows an offensive rebound.
 From the outcome models: makes, shooting fouls, rebounds, free throws, who shoots.
 New here, all measured on segments:
   arrival   how fast a 2 or a 3 comes when a team is hunting one, second by second. Teams down 1 or 2
             late need a 2 at most, teams down exactly 3 need a 3; their competing-risk hazards say how
             long the look takes, so the agent cannot simply order the shot it wants
+  pace      seconds to a coach's shot by clock, score and timeout
+  quality   how the score moves makes, shooting fouls and the share of 2s at the rim (a team down 4 or more
+            is given layups, a one-possession game is guarded hard), and how much worse a rushed shot is
   timeouts  when coaches call one, and what an after-timeout possession looks like (faster shot, much
             less often no shot at all)
   putbacks  how often an offensive rebound becomes an immediate shot, and which shot
@@ -24,7 +28,7 @@ import numpy as np
 import pandas as pd
 
 from clutch import config
-from clutch.features import outcomes, players, segments
+from clutch.features import labels, outcomes, players, segments
 from clutch.features.segments import ZONES
 from clutch.sim import params as v1
 from clutch.sim.matchup import PLAYER_COLS, SIDE, TEAM_COLS, side_from
@@ -37,6 +41,8 @@ FILES = {False: (P / "sim_params.json", outcomes.OUT, P / "sim2_params.json", P 
 DMAX = 24                                   # seconds: longest look before the shot clock forces one
 TO_T = [0, 3, 6, 9, 12, 18, 24, 32, 40, 60, 90, 120]     # clock bins for timeout calls
 NS_T = v1.NOSHOT_T_EDGES
+N_CELL = len(v1.PACE_M) + 1                 # margin cells
+MARGIN_PHASES = ("gt24", "5_24", "le5", "late", "quick")  # shots whose quality depends on the score
 HUNT_SPLIT = 14                             # arrival is measured separately for less / more time left
 
 
@@ -57,7 +63,7 @@ def hazard(d: pd.DataFrame, event: np.ndarray, parent: np.ndarray | None = None,
            k: float = 25.0) -> np.ndarray:
     """P(event in second s | nothing has ended the segment before s), s = 0..DMAX (0 unused). Seconds with
     few possessions left are shrunk toward `parent`, or toward the last well-measured second."""
-    s = np.ceil(d.secs.to_numpy()).clip(1, DMAX).astype(int)
+    s = v1.elapsed(d.start, d.end, DMAX)
     w = _w(d)
     ended = np.bincount(s, w, DMAX + 1)
     risk = ended[::-1].cumsum()[::-1]
@@ -77,7 +83,9 @@ def hazard(d: pd.DataFrame, event: np.ndarray, parent: np.ndarray | None = None,
 def fit_timing(seg: pd.DataFrame) -> dict:
     """Arrival hazards, durations, no-shot rates, timeout calls and putbacks."""
     near = seg[seg.m.abs() <= 6]
-    first = near[near.kind.isin(["live", "ato"])]
+    lead = labels.chase_state(seg.start, seg.m)            # chased or running out the clock, not attacking
+    wide = seg[seg.kind.isin(["live", "ato"]) & ~lead]
+    first = wide[wide.m.abs() <= 6]
     # an intentional foul or an end-of-look timeout stops the clock on a look: censored, not an event
     out: dict = {"hunt": {}, "look": {}}
     shot = lambda d, v: ((d.outcome == "shot") & (d.value == v)).to_numpy(float)   # noqa: E731
@@ -89,26 +97,27 @@ def fit_timing(seg: pd.DataFrame) -> dict:
             t = first.start.between(lo, hi, inclusive="left")
             for v in (2, 3):
                 pool = first[k & need[v]]
-                wide = hazard(pool[pool.start.between(5, 40)], shot(pool[pool.start.between(5, 40)], v))
+                both = pool[pool.start.between(5, 40)]
+                parent = hazard(both, shot(both, v))
                 d = first[k & t & need[v]]
-                out["hunt"][f"{kind}|{span}|{v}"] = hazard(d, shot(d, v), wide).tolist()
+                out["hunt"][f"{kind}|{span}|{v}"] = hazard(d, shot(d, v), parent).tolist()
             d = first[k & t & first.m.between(-3, -1)]
             out["hunt"][f"{kind}|{span}|to"] = hazard(d, tov(d)).tolist()
-        d = first[k & (first.start >= 25) & first.m.between(-6, 0)]
-        for v in (2, 3):
-            out["look"][f"{kind}|{v}"] = hazard(d, shot(d, v)).tolist()
-        out["look"][f"{kind}|to"] = hazard(d, tov(d)).tolist()
+        # the first good look: a team down 4 or more hurries and is allowed to, a closer one works for it
+        for who, d in (("hurry", first[k & first.start.between(24, 70) & (first.m <= -4)]),
+                       ("close", first[k & (first.start >= 25) & first.m.between(-3, 0)])):
+            for v in (2, 3):
+                out["look"][f"{who}|{kind}|{v}"] = hazard(d, shot(d, v)).tolist()
+            out["look"][f"{who}|{kind}|to"] = hazard(d, tov(d)).tolist()
 
-    # coach possessions: seconds to a normal-pace shot, by value, shot clock on/off, and timeout
-    hold = ((first.start < 24) & (first.end <= 5) & (first.start >= 12)) \
-        | ((first.start >= 24) & (first.secs >= outcomes.LATE) & (first.m >= 0))
-    norm = first[(first.outcome == "shot") & ~hold]
-    out["dur"] = {}
-    for v in (2, 3):
-        for off in (False, True):
-            for kind in ("live", "ato"):
-                d = norm[(norm.value == v) & ((norm.start < 24) == off) & (norm.kind == kind)]
-                out["dur"][f"{v}|{off}|{kind}"] = v1._pmf(d.secs, _w(d), 1, DMAX)
+    # coach possessions: seconds to a normal-pace shot, by value and timeout, clock and score
+    hold = ((wide.start < 24) & (wide.end <= 5) & (wide.start >= 12)) \
+        | ((wide.start >= 24) & (wide.secs >= outcomes.LATE) & (wide.m >= 0))
+    norm = wide[(wide.outcome == "shot") & ~hold]
+    tb, g = v1.pace_cell(np.floor(norm.start), norm.m)
+    group = 2 * (norm.value == 3) + (norm.kind == "ato")
+    out["dur"] = v1._pace(v1.elapsed(norm.start, norm.end), tb, g, group.astype(int), _w(norm), 4).round(
+        6).tolist()                                                        # [2 or 3 x live or ato, ...]
 
     # no shot before the buzzer, for teams tied or down 1 to 3
     tries = first[first.m.between(-3, 0) & (first.start < 24) & first.outcome.isin(["shot", "end"])]
@@ -141,11 +150,12 @@ def fit_timing(seg: pd.DataFrame) -> dict:
 
     # putbacks: P(a shot within 3 s of an offensive rebound), by trailing / tied / leading
     orb = near[near.kind == "orb"]
-    quick = (orb.outcome == "shot") & (orb.secs <= outcomes.PUTBACK)
+    secs = v1.elapsed(orb.start, orb.end)
+    quick = (orb.outcome == "shot") & (secs <= outcomes.PUTBACK)
     out["p_putback"] = [v1._wmean(quick[np.sign(orb.m) == s], _w(orb[np.sign(orb.m) == s]))
                          for s in (-1, 0, 1)]
     pb = orb[quick]
-    out["dur_putback"] = v1._pmf(np.ceil(pb.secs), _w(pb), 1, outcomes.PUTBACK)
+    out["dur_putback"] = v1._pmf(secs[quick], _w(pb), 1, outcomes.PUTBACK)
     known = pb[pb.zone.notna()]
     out["putback_zone"] = [v1._wmean(known.zone == z, _w(known)) for z in ZONES]
     return out
@@ -169,15 +179,67 @@ def fit_outcomes(seg: pd.DataFrame, m: dict) -> dict:
     for z in ("rim", "mid"):
         n = fouled * a1[z] / sum(a1.values())
         shift.append(float(outcomes.logit(n / (n + att[z])) - outcomes.logit(q_all)))
+    make = np.array([[g["intercept"] + 3 * g[f"zone_{z}"] + g[f"{z}|{p}"] for p in outcomes.PHASES]
+                     for z in ZONES])
+    foul = np.array([[f["intercept"] + 3 * f[f"v_{v}"] + f[f"{v}|{p}"] for p in outcomes.PHASES]
+                     for v in "23"])
+    quality = fit_quality(near, make, foul, g, f)
     return {
-        "make": [[g["intercept"] + 3 * g[f"zone_{z}"] + g[f"{z}|{p}"] for p in outcomes.PHASES]
-                 for z in ZONES],
-        "foul": [[f["intercept"] + 3 * f[f"v_{v}"] + f[f"{v}|{p}"] for p in outcomes.PHASES] for v in "23"],
+        "make": make.tolist(), "foul": foul.tolist(), **quality,
         "foul_zone": [*shift, 0.0, 0.0], "and1": and1,
         "oreb": [o["intercept"] + 3 * o[f"zone_{z}"] for z in ZONES],
         "make_ato": [g["ato2"], g["ato3"]], "make_need3": g["need3"], "make_home": g["home"],
         "foul_ato": f["ato"], "foul_need3": f["need3"],
     }
+
+
+def fit_quality(shots: pd.DataFrame, make: np.ndarray, foul: np.ndarray, g: dict, f: dict) -> dict:
+    """What the models above leave out, as log-odds shifts. Changes make in place (its last-second column).
+      margin_make, margin_foul  [2 or 3, over 24 / 5-24 / under 5 s left at the shot, margin cell]
+      margin_rim                [normal, late, margin cell] of the rim's share among 2s
+      rush                      [live, ato][under 2, 2, 3, 4 s left when the team got the ball] of makes"""
+    s = shots[~labels.chase_state(shots.start, shots.m)].copy()
+    phase = outcomes.phase(s.kind, s.start, s.end)
+    ph = pd.Series(phase, index=s.index).map({p: i for i, p in enumerate(outcomes.PHASES)}).to_numpy()
+    three, ato = (s.value == 3).to_numpy(), (s.kind == "ato").to_numpy()
+    need = ((s.m == -3) & (s.end <= 24)).to_numpy() & three
+    cell, late = v1.pace_cell(0, s.m)[1], np.digitize(-s.end, [-24, -5])         # 24 -> 1, 5 -> 2
+    w, fouled, made = _w(s), s.fouled.to_numpy(bool), s.made.to_numpy(bool)
+    zone = s.zone.map({z: i for i, z in enumerate(ZONES)}).to_numpy()
+    known = ~np.isnan(zone) & ~fouled
+    zi = np.nan_to_num(zone).astype(int)
+
+    def base_make():
+        x = make[zi, ph] + ato * np.where(three, g["ato3"], g["ato2"]) + need * g["need3"]
+        return 1 / (1 + np.exp(-x))
+    base_foul = 1 / (1 + np.exp(-(foul[three.astype(int), ph] + ato * f["ato"] + need * f["need3"])))
+    le5, start = ph == outcomes.PHASES.index("le5"), s.start.to_numpy()
+    first = np.isin(s.kind, ("live", "ato"))
+    b = base_make()
+    for v in (0, 1):                                    # last-second shots with time to set them up
+        i = known & le5 & (start >= v1.RUSH + 1) & (three == v)
+        make[2 * v: 2 * v + 2, outcomes.PHASES.index("le5")] += v1.shift(made[i], b[i], w[i])
+    b = base_make()
+    usual = np.isin(phase, MARGIN_PHASES) & ~(le5 & (start < v1.RUSH + 1))
+    m_make, m_foul = np.zeros((2, 3, N_CELL)), np.zeros((2, 3, N_CELL))
+    for v, t, c in np.ndindex(2, 3, N_CELL):
+        i = usual & (three == v) & (late == t) & (cell == max(c, 1))       # down 7+: as down 4-6
+        m_make[v, t, c] = v1.shift(made[i & known], b[i & known], w[i & known])
+        m_foul[v, t, c] = v1.shift(fouled[i], base_foul[i], w[i])
+    b = 1 / (1 + np.exp(-(outcomes.logit(b) + m_make[three.astype(int), 2, cell])))
+    rush = []
+    for k in (0, 1):
+        i = known & le5 & first & (ato == k) & (start < v1.RUSH + 1)
+        rush.append(v1.rush_shift(made[i], b[i], w[i], start[i]).tolist())
+    rim = np.zeros((2, N_CELL))
+    for x in (0, 1):
+        two = known & usual & ~three & (np.isin(phase, ("late", "le5")) == x)
+        share = np.average(zi[two] == 0, weights=w[two])
+        for c in range(N_CELL):
+            i = two & (cell == max(c, 1))
+            rim[x, c] = v1.shift(zi[i] == 0, np.full(i.sum(), share), w[i])
+    return {"margin_make": m_make.tolist(), "margin_foul": m_foul.tolist(), "margin_rim": rim.tolist(),
+            "rush": rush}
 
 
 def build_sides(m: dict, seasons: list[str], before: str | None) -> dict:
@@ -234,7 +296,10 @@ def main() -> None:
         "timing": fit_timing(seg), "outcomes": fit_outcomes(seg, m), "average_side": average.tolist(),
         "side_names": SIDE,
         "v1": {k: base[k] for k in ("policy_off", "policy_def", "p_turnover", "p_inc_foul", "dur_inc_foul",
-                                    "dur_hold_on", "hold_off_u", "dur_turnover", "dur_foul", "ot_win")},
+                                    "dur_hold_on", "hold_off_u", "dur_turnover", "dur_foul", "ot_win",
+                                    "chase", "dur_rebound", "second_chance")},
+        "chase_make": base["fg"]["2"]["chase"]["le5"],
+        "chase_foul": base["shooting_foul"]["2"]["chase"]["le5"],
         "oreb_ft": base["oreb"]["1"], "meta": base["meta"],
     }
     f_params.write_text(json.dumps(out))

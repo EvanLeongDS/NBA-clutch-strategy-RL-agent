@@ -74,6 +74,11 @@ def _idx(s: State) -> tuple[int, int]:
     return s.t - 1, M + s.margin
 
 
+def must_foul(s: State) -> bool:
+    """The rule of engine.must_foul: behind, without the ball, shot clock off."""
+    return not s.has_ball and s.margin < 0 and s.t < 24
+
+
 def action_values(tab: dict, s: State) -> pd.DataFrame:
     """One row per legal action: win probability if we take it now and play optimally after,
     its 95% bootstrap band, and the share of bootstrap refits in which it is the best action."""
@@ -95,6 +100,8 @@ def action_values(tab: dict, s: State) -> pd.DataFrame:
     hi = tab[f"q_{key}_hi"][i, :, mi, fs, fo] if f"q_{key}_hi" in tab else np.full(len(names), np.nan)
     df = pd.DataFrame({"action": names, "label": [LABELS[a] for a in names], "win": q.astype(float),
                        "lo": lo.astype(float), "hi": hi.astype(float), "p_best": pb.astype(float)})
+    if must_foul(s):
+        df = df[df.action != "defend"].assign(p_best=np.nan)
     df = df[df.win.notna()].reset_index(drop=True)
     df["best"] = df.win == df.win.max()
     df["behind_best"] = df.win.max() - df.win
@@ -105,7 +112,9 @@ def win_now(tab: dict, s: State) -> tuple[float, float]:
     """Win probability from this state: playing optimally, and playing like real coaches."""
     i, mi = _idx(s)
     p = 0 if s.has_ball else 1
-    return (float(tab["v_opt"][i, mi, p, s.ftg_us, s.ftg_them]),
+    best = tab["q_def"][i, 1, mi, s.ftg_us, s.ftg_them] if must_foul(s) else tab["v_opt"][
+        i, mi, p, s.ftg_us, s.ftg_them]
+    return (float(best),
             float(tab["v_coach"][i, mi, p, s.ftg_us, s.ftg_them]))
 
 

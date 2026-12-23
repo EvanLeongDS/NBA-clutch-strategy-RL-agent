@@ -7,6 +7,7 @@ probability with its 95% bootstrap band, and what real coaches (and that team) d
 from __future__ import annotations
 
 import altair as alt
+import blocks
 import core
 import pandas as pd
 import streamlit as st
@@ -81,6 +82,9 @@ with st.container(horizontal=True, gap="large"):      # wraps on narrow screens;
 if rec["near_tie"]:
     st.info(f"Near tie: the best two options are within {100 * rec['gap']:.2f} percentage points. "
             "The choice matters little here.")
+
+if core.must_foul(s):
+    st.caption(blocks.MUST_FOUL)
 
 left, right = st.columns(2, gap="medium")
 

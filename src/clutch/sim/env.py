@@ -8,10 +8,25 @@ possession to the start of the next (or the end of the game).
 from __future__ import annotations
 
 import random
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from itertools import accumulate
 
-from clutch.sim.model import DEF_ACTIONS, OFF_ACTIONS, M, Params, shot_bucket
+from clutch.sim.model import (
+    CHASE_OFF,
+    CHASE_T,
+    DEF_ACTIONS,
+    FOUL_T,
+    HOLD_T,
+    OFF_ACTIONS,
+    PACE_M,
+    PACE_T,
+    RUSH,
+    SHOT_BUCKETS,
+    M,
+    Params,
+    shifted,
+    shot_bucket,
+)
 
 RUN_OUT = OFF_ACTIONS.index("run_out")
 FOUL = DEF_ACTIONS.index("foul")
@@ -26,12 +41,24 @@ class Env:
     def __init__(self, params: Params, seed: int | None = None):
         self.p = params
         self.rng = random.Random(seed)
-        self.c_to = _cum(params.dur_to)
-        self.c_foul = _cum(params.dur_foul)
+        self.c_to = [_cum(x) for x in params.dur_to]
+        self.c_foul = [_cum(x) for x in params.dur_foul]
+        self.chase = params.chase.tolist()
+        quality = lambda rates, by_margin: {                                          # noqa: E731
+            (v, tempo, b): (shifted(r, by_margin[v - 2, SHOT_BUCKETS.index(b)]).tolist()
+                            if tempo not in ("chase", "putback") else [r] * by_margin.shape[-1])
+            for v, x in rates.items() for tempo, y in x.items() for b, r in y.items()}
+        self.fg = quality(params.fg, params.margin_fg)
+        self.shooting_foul = quality(params.shooting_foul, params.margin_foul)
         self.c_inc = _cum(params.dur_inc)
         self.p_inc = params.p_inc.tolist()
-        self.c_hold_on = _cum(params.dur_hold_on)
-        self.c_norm = {(v, sc): _cum(params.dur_norm[v][sc]) for v in (2, 3) for sc in (False, True)}
+        self.c_hold_on = [_cum(x) for x in params.dur_hold_on]
+        self.c_reb = [_cum(x) for x in params.dur_reb]
+        self.c_putback, self.c_reset = _cum(params.dur_putback), [_cum(x) for x in params.dur_reset]
+        self.c_reset_event = [_cum(x) for x in params.reset]
+        self.c_norm = [[[_cum(x) for x in cell] for cell in v] for v in params.dur_norm]
+        self.pace_t, self.pace_m, self.foul_t = PACE_T.tolist(), PACE_M.tolist(), FOUL_T.tolist()
+        self.chase_t = CHASE_T.tolist()
         self.pol_off = params.policy_off.tolist()
         self.pol_def = params.policy_def.tolist()
 
@@ -95,11 +122,48 @@ class Env:
         if last:
             return (t, m, 1 - p, fs, fo)
         tr = max(t - 1, 0)
-        keep = self.rng.random() < self.p.oreb[1]
-        return (tr, m, p if keep else 1 - p, fs, fo)
+        if self.rng.random() < self.p.oreb[1]:
+            return self._second_chance(tr, m, p, fs, fo)
+        return (tr, m, 1 - p, fs, fo)
+
+    def _second_chance(self, t, m, p, fs, fo):
+        """After an offensive rebound: a shot at once, a quick reset, or (late) a new choice."""
+        if t <= 0:
+            return (0, m, p, fs, fo)
+        P, s = self.p, self._sign(p) * m
+        side = (s > 0) - (s < 0) + 1
+        if self.rng.random() < P.p_putback[side]:
+            v = 3 if self.rng.random() < P.putback_3s else 2
+            return self._shot(max(t - self._draw(self.c_putback), 0), m, p, fs, fo, v, "putback")
+        if t < CHASE_OFF:
+            return (t, m, p, fs, fo)
+        t2, event = max(t - self._draw(self.c_reset[side]), 0), self._draw(self.c_reset_event[side])
+        if event == 2:
+            return (t2, m, 1 - p, fs, fo)
+        if event == 3:
+            return self._fouled(t2, m, p, fs, fo)
+        return self._shot(t2, m, p, fs, fo, 2 + event, "normal")
 
     def _foul(self, t, m, p, fs, fo):
-        t2 = max(t - self._draw(self.c_foul), 0)
+        m_off = m if p == 0 else -m
+        if m_off > 0:
+            return self._chase(t, m, p, fs, fo, m_off)
+        return self._fouled(max(t - self._draw(self.c_foul[bisect_left(self.foul_t, t)]), 0), m, p, fs, fo)
+
+    def _chase(self, t, m, p, fs, fo, m_off):
+        """The defense goes after a leader: a foul, a steal or a layup, whichever comes first."""
+        foul, steal, shot = self.chase[bisect_left(self.chase_t, t)][int(m_off >= 4)]
+        for d in range(1, t + 1):
+            x = self.rng.random()
+            if x < foul[d] or d == len(foul) - 1 < t and x >= steal[d] + shot[d]:
+                return self._fouled(t - d, m, p, fs, fo)
+            if x < foul[d] + steal[d]:
+                return (t - d, m, 1 - p, fs, fo)
+            if x < foul[d] + steal[d] + shot[d]:
+                return self._shot(t - d, m, p, fs, fo, 2, "chase")
+        return (0, m, p, fs, fo)
+
+    def _fouled(self, t2, m, p, fs, fo):
         fd = fo if p == 0 else fs
         if fd == 1:   # foul to give: no free throws, offense keeps the ball
             fs, fo = self._zero_def_ftg(p, fs, fo)
@@ -108,42 +172,49 @@ class Env:
 
     def _offense(self, t, m, p, fs, fo, a):
         P = self.p
-        sc_off = t <= 23
+        sc_off = t < CHASE_OFF
         fd = fo if p == 0 else fs
         m_off = m if p == 0 else -m
         if fd == 0 and self.rng.random() < self.p_inc[t][max(-M, min(M, m_off)) + M]:
             t2 = max(t - self._draw(self.c_inc), 0)      # incidental foul before any shot
             return self._ft_trip(2, P.ft_pct_int, t2, m, p, fs, fo)
         if a == RUN_OUT:
+            if m_off > 0:
+                for d in range(1, t + 1):
+                    if self.rng.random() < P.stay_to:
+                        return (t - d, m, 1 - p, fs, fo)
             return (0, m, p, fs, fo)
         if self.rng.random() < P.p_to[sc_off][max(-M, min(M, m_off)) + M]:
-            return (max(t - self._draw(self.c_to), 0), m, 1 - p, fs, fo)
+            return (max(t - self._draw(self.c_to[sc_off]), 0), m, 1 - p, fs, fo)
         if self.rng.random() < P.p_noshot[t]:   # no shot gets off before the buzzer
             return (0, m, p, fs, fo)
         v = 2 if a in (0, 2) else 3
         if a in (0, 1):                      # normal pace
-            ts = max(t - self._draw(self.c_norm[(v, sc_off)]), 0)
+            cell = self.c_norm[v - 2][bisect_left(self.pace_t, t)][bisect_left(self.pace_m, m_off)]
+            ts = max(t - self._draw(cell), 0)
         elif sc_off:                         # hold for the last shot: shoot with u < t left
             probs = list(P.hold_off_u[: min(len(P.hold_off_u), t)])
             ts = self.rng.choices(range(len(probs)), weights=probs)[0] if sum(probs) > 0 else t - 1
         else:                                # hold with the shot clock on
-            ts = max(t - self._draw(self.c_hold_on), 0)
-        return self._shot(ts, m, p, fs, fo, v, "normal" if a in (0, 1) else "late")
+            ts = max(t - self._draw(self.c_hold_on[0 if t > HOLD_T else 2 if m_off > 0 else 1]), 0)
+        tempo = f"rush{t}" if t <= RUSH else "normal" if a in (0, 1) else "late"
+        return self._shot(ts, m, p, fs, fo, v, tempo)
 
     def _shot(self, ts, m, p, fs, fo, v, tempo):
-        P, b, s = self.p, shot_bucket(ts), self._sign(p)
-        if self.rng.random() < P.shooting_foul[v][tempo][b]:
+        P, s = self.p, self._sign(p)
+        kind, cell = (v, tempo, shot_bucket(ts)), bisect_left(self.pace_m, s * m)
+        if self.rng.random() < self.shooting_foul[kind][cell]:
             fs, fo = self._zero_def_ftg(p, fs, fo)
             return self._ft_trip(v, P.ft_pct, ts, m, p, fs, fo)
-        if self.rng.random() < P.fg[v][tempo][b]:
+        if self.rng.random() < self.fg[kind][cell]:
             m += s * v
             if self.rng.random() < P.and1[v]:
                 fs, fo = self._zero_def_ftg(p, fs, fo)
                 m += s * (self.rng.random() < P.ft_pct)
             return (ts, m, 1 - p, fs, fo)
-        tr = max(ts - 1, 0)
-        keep = self.rng.random() < P.oreb[v]
-        return (tr, m, p if keep else 1 - p, fs, fo)
+        if self.rng.random() < P.oreb[v]:
+            return self._second_chance(max(ts - self._draw(self.c_reb[0]), 0), m, p, fs, fo)
+        return (max(ts - self._draw(self.c_reb[1]), 0), m, 1 - p, fs, fo)
 
     def play(self, state, policy) -> float:
         """Play to the end; policy(state) -> action for the agent's decisions."""

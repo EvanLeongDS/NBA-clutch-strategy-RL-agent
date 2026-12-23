@@ -1,5 +1,7 @@
 # Evaluation: the optimal policy against real coaches
 
+> **Correction (December 2026).** The model is wrong about one situation: a team that is behind with the shot clock off (under 24 seconds) has to foul, but the model prefers defending, because the teams that "defended" in the data mostly got a steal or an early shot before they could foul. Fouls scored as mistakes there make up 11% of the wins lost. Without them, the gain per close game would be about 3.9 points instead of 4.3. The simulators and the network have not been refit yet.
+
 Simulator fit on 2016-17 to 2025-26 (recency-weighted, all games that pass the quality screen). All comparisons use regular-season games: 11,850 games, of which 4,157 (35.1%) reach a close state (margin within 6) at the first possession inside 2:00 of the 4th quarter. Intervals are 95% Poisson-bootstrap intervals over games (100 refits); each refit re-estimates every simulator rate, re-solves every policy and reweights the states and decisions it is evaluated on.
 
 Read every gain as *what the model says* better decisions are worth. The simulator passed the holdout calibration gate (results/VALIDATION.md), but the optimal policy is optimal for the simulator, so these are upper bounds (see Caveats).

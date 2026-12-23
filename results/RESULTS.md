@@ -1,5 +1,7 @@
 # Results
 
+> **Correction (December 2026).** The model is wrong about one situation: a team that is behind with the shot clock off (under 24 seconds) has to foul, but the model prefers defending, because the teams that "defended" in the data mostly got a steal or an early shot before they could foul. Fouls scored as mistakes there make up 11% of the wins lost. Without them, the gain per close game would be about 3.9 points instead of 4.3. The simulators and the network have not been refit yet.
+
 What should a team do in the last two minutes of a close NBA game, and how far are real coaches from it? This page summarizes the answer from ten seasons of play-by-play (2016-17 to 2025-26). The detailed reports are linked from each section.
 
 ## In one paragraph

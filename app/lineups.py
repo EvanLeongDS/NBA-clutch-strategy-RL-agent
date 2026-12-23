@@ -5,9 +5,8 @@ Win probabilities come from the trained network (engine.py), so every change is 
 
 from __future__ import annotations
 
-from datetime import date
-
 import altair as alt
+import blocks
 import engine
 import pandas as pd
 import streamlit as st
@@ -16,36 +15,16 @@ BLUE, GRAY, TEXT = "#257de0", "#c4c4c4", "#191919"
 COUNTS = {0: "0", 1: "1", 2: "2 or more"}
 
 
-def changed(name: str) -> float:
-    """When a data file last changed. Part of each cache key, so a page reload after `python -m
-    clutch.update` shows the new data without restarting the dashboard."""
-    return (engine.DATA / name).stat().st_mtime
-
-
-@st.cache_resource(max_entries=1)
-def _network(version: float) -> engine.Network:
-    return engine.Network()
-
-
-@st.cache_data(max_entries=1)
-def _ratings(version: float):
-    return engine.load_ratings()
-
-
-def day(iso: str) -> str:
-    d = date.fromisoformat(iso)
-    return f"{d:%b} {d.day}, {d.year}"
-
-
 def freshness(info: dict) -> str:
     if not info["rosters"]:
         return f"Ratings and rosters are from the end of the {info['season']} season."
     who = "Rosters and injuries" if info["injuries"] else "Rosters (without injuries)"
-    return f"Ratings include games through {day(info['through'])}. {who} as of {day(info['rosters'])}."
+    return (f"Ratings include games through {blocks.day(info['through'])}. {who} as of "
+            f"{blocks.day(info['rosters'])}.")
 
 
-players, teams, info = _ratings(changed("side_models.json"))     # written last, after the ratings
-net = _network(changed("dqn.npz"))
+players, teams, info = blocks.ratings()
+net = blocks.network()
 
 with st.sidebar:
     st.header("Game state")
@@ -110,14 +89,16 @@ us = engine.side(ours, teams.loc[our_team], home, info["models"])
 them = engine.side(theirs, teams.loc[their_team], -home, info["models"])
 star = ours.name.iloc[engine.star_of(ours)]
 worst = theirs.name.iloc[engine.worst_free_throws(theirs)]
-table = engine.action_table(net.values(s, us, them), star, worst)
+table = engine.action_table(net.values(s, us, them), star, worst, s)
 best = table.iloc[0]
-typical = engine.action_table(net.values(s, net.average, net.average), "the star", "the weakest shooter")
+typical = engine.action_table(net.values(s, net.average, net.average), "the star", "the weakest shooter", s)
 
 st.divider()
 st.caption("Best action")
 st.subheader(best.label, anchor=False)
 st.metric("Win probability, playing optimally", f"{best.win:.1%}", width="content")
+if engine.must_foul(s):
+    st.caption(blocks.MUST_FOUL)
 
 odd = [w for w, flag in zip(("Our", "Their"), net.unusual(us, them), strict=True) if flag]
 if odd:

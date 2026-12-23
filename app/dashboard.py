@@ -2,8 +2,9 @@
 
     streamlit run app/dashboard.py
 
-Two pages: real lineups (the Phase 2 network) and the league or any team (the Phase 1 exact tables, with
-bootstrap bands and what real coaches did).
+Five pages: what to do with real lineups (the Phase 2 network), the same for games being played right now,
+what to do for the league or any team (the Phase 1 exact tables, with bootstrap bands), how every team really
+plays and decides in the last two minutes, and a ranking of the coaches.
 """
 
 from __future__ import annotations
@@ -22,5 +23,8 @@ st.html("<style>[data-testid=stMain] [data-testid=stHorizontalBlock] {flex-wrap:
         "[data-testid=stMain] [data-testid=stColumn] {min-width: min(350px, 100%);}</style>")
 st.navigation([
     st.Page("lineups.py", title="By lineup", icon=":material/groups:", default=True),
+    st.Page("live_feed.py", title="Live games", icon=":material/sensors:"),
     st.Page("league.py", title="By team", icon=":material/bar_chart:"),
+    st.Page("team_report.py", title="Team report", icon=":material/assignment:"),
+    st.Page("coach_rankings.py", title="Coach rankings", icon=":material/leaderboard:"),
 ]).run()

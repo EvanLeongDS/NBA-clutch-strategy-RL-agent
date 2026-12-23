@@ -84,6 +84,13 @@ def legal(s: Situation) -> np.ndarray:
     return ok
 
 
+def must_foul(s) -> bool:
+    """Behind, without the ball, shot clock off: unless we foul, they run out the clock. The models rate
+    "defend" too high here, because the trailing teams that "defended" in the data mostly got a steal or an
+    early shot before they could foul. When neither came within 8 seconds, teams down 1 to 3 won 0 of 24."""
+    return not s.has_ball and s.margin < 0 and s.t < 24
+
+
 class Network:
     def __init__(self, data_dir: Path = DATA):
         with np.load(data_dir / "dqn.npz") as z:
@@ -114,8 +121,11 @@ class Network:
                      for x in (us, them))
 
 
-def action_table(q: np.ndarray, star: str, worst: str) -> pd.DataFrame:
+def action_table(q: np.ndarray, star: str, worst: str, s: Situation | None = None) -> pd.DataFrame:
+    """Best action first. With the situation, options that make no sense in it are left out."""
     names = OFFENSE + DEFENSE
+    if s is not None and must_foul(s):
+        q = np.where(np.array(names) == "defend", np.nan, q)
     d = pd.DataFrame({"action": names, "win": q}).dropna()
     d["label"] = [LABELS[a].format(star=star, worst=worst) for a in d.action]
     d["behind_best"] = d.win.max() - d.win

@@ -37,17 +37,19 @@ def shot_zone(value, x, y) -> np.ndarray:
     return np.where(value == 3, three, two)
 
 
-def usable_games() -> pd.DataFrame:
-    """Games that pass the same screen as staging.game_quality.use_for_model, computed locally."""
+def usable_games(suffix: str = "", bubble: bool = False) -> pd.DataFrame:
+    """Games that pass the same screen as staging.game_quality.use_for_model, computed locally.
+    suffix "_current" is the season being played (clutch.update). bubble: keep the 2020 bubble games."""
     p = config.PROCESSED_DIR
-    g, d = pd.read_parquet(p / "games.parquet"), pd.read_parquet(p / "dq.parquet")
-    poss = pd.read_parquet(p / "possessions.parquet", columns=["game_id", "period", "offense_is_home"])
+    g, d = (pd.read_parquet(p / f"{x}{suffix}.parquet") for x in ("games", "dq"))
+    poss = pd.read_parquet(p / f"possessions{suffix}.parquet",
+                           columns=["game_id", "period", "offense_is_home"])
     n = poss.groupby(["game_id", "period"]).offense_is_home.agg(["sum", "size"])
     imbalance = (2 * n["sum"] - n["size"]).abs().groupby("game_id").max()
-    d = d.drop(columns=["home_pts", "away_pts"]).merge(g, on="game_id")
+    d = d.drop(columns=["home_pts", "away_pts"], errors="ignore").merge(g, on="game_id")
     ok = ((d.pts_home_events == d.home_pts) & (d.pts_away_events == d.away_pts)
           & (d.inferred_boundaries <= 2) & (d.ftg_marker_mismatch <= 1) & (d.clock_backwards == 0)
-          & (d.game_id.map(imbalance) <= 1) & ~d.bubble)
+          & (d.game_id.map(imbalance) <= 1) & (bubble | ~d.bubble))
     return d.loc[ok, ["game_id", "season", "season_type", "game_date", "home_team_id", "away_team_id",
                       "home_win", "neutral_site"]].reset_index(drop=True)
 
