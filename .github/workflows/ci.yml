@@ -14,7 +14,7 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-      - run: pip install -e ".[dev]"
-      - run: ruff check src tests
+      - run: pip install -e ".[dev,rl]" --extra-index-url https://download.pytorch.org/whl/cpu
+      - run: ruff check src tests app
       # data-quality and label tests skip automatically: CI has no downloaded data
       - run: pytest -q

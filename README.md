@@ -195,7 +195,50 @@ pip install -e ".[dashboard]"
 streamlit run app/dashboard.py      # http://localhost:8501
 ```
 
+Phase 2 needs no database, only the parquet files `clutch.parse` writes (on Linux, add `--extra-index-url https://download.pytorch.org/whl/cpu` for the small CPU build of PyTorch):
+
+```bash
+pip install -e ".[dev,rl,dashboard]"
+python -m clutch.features.lineups build                 # who is on the floor, from substitutions
+python -m clutch.features.segments                      # possessions split at every shot, foul and timeout
+python -m clutch.features.players                       # player and team ratings as of every game
+python -m clutch.features.outcomes                      # outcome models → results/OUTCOME_MODELS.md
+python -m clutch.features.outcomes --include-holdout    # the same, refit on all ten seasons
+python -m clutch.sim.params2                            # simulator v2 (2025-26 held out)
+python -m clutch.sim.params2 --include-holdout          # simulator v2 for future games
+python -m clutch.eval.validate2                         # validation gate → results/VALIDATION_V2.md (~4 min)
+
+python -m clutch.agents.dqn key                         # exact answers to grade the network with
+python -m clutch.agents.dqn sweep                       # settings, one change at a time
+python -m clutch.agents.dqn train --name dqn            # train the network
+python -m clutch.agents.sb3_baseline                    # Stable-Baselines3 sanity check
+python -m clutch.eval.ladder                            # validation ladder → tables for results/DQN.md
+python -m clutch.eval.compare2 run                      # DQN vs Phase 1 vs coaches (~10 min)
+python -m clutch.eval.compare2 sensitivity              # zone defense, how fast a shot can be found
+python -m clutch.eval.compare2 report                   # figures and tables for results/EVALUATION_V2.md
+python -m clutch.eval.bundle                            # network and ratings → app/data/
+```
+
 To use **Azure** (Blob Storage plus PostgreSQL Flexible Server, defined in Bicep), see [infra/README.md](infra/README.md).
+
+### Keeping the dashboard current
+
+```bash
+python -m clutch.update             # about a minute on a normal day; then reload the page
+```
+
+This brings player ratings, rosters and injuries up to today, so the lineup page lists the players each team has now, with trades and injuries included:
+
+| What | Source |
+|---|---|
+| This season's games, play-by-play, minutes and rosters | stats.nba.com, through `nba_api` |
+| Injuries (Out, Day-To-Day) | ESPN's public JSON feed. It is unofficial, so if it is down the update goes on without it and the page says so |
+
+- **Only the ratings move.** The simulator, the outcome models and the network stay fit on completed seasons, and this season's games are stored in separate files, so every validation number can still be reproduced. When the season ends, move `CURRENT_SEASON` into `SEASONS` in [`config.py`](src/clutch/config.py) and refit.
+- Ratings carry on the same decayed counts as before: each new game counts in full and old ones fade. A test checks that this equals recomputing them from the first season.
+- Players listed as Out can still be picked, but a team's starting five skips them. A rostered player who has not played an NBA game yet has no rating and is not listed.
+- Basketball-Reference was the other candidate. It has no API, and its [bot policy](https://www.sports-reference.com/bot-traffic.html) limits automated requests, so it is not used.
+- Run it from your own computer: stats.nba.com often blocks requests from cloud servers. For the deployed dashboard, run it locally and then rebuild the image.
 
 ## Decision labels and the audit
 
@@ -220,14 +263,17 @@ v2 was tuned on the same sample, so its precision is optimistic; a fresh sample 
 src/clutch/ingest/   nba_api download + cache, Azure Blob upload
 src/clutch/parse/    event normalization, possession state machine
 src/clutch/db.py     Postgres loader (COPY) + SQL runner
-src/clutch/sim/      parameter fitting, exact solver, Monte Carlo simulator
-src/clutch/agents/   tabular Q-learning
-src/clutch/eval/     validation gate, optimal-policy report, policy comparison, decision regrets,
-                     team-specific rates (Warriors case study)
+src/clutch/features/ lineups, possession segments, player and team ratings, outcome models (Phase 2)
+src/clutch/sim/      parameter fitting, exact solver, Monte Carlo simulator; v2 with real lineups
+                     (params2, matchup, model2, vec_env) and its Gymnasium environment (gym_env)
+src/clutch/agents/   tabular Q-learning, DQN, Stable-Baselines3 baseline
+src/clutch/eval/     validation gates, optimal-policy report, policy comparisons, decision regrets,
+                     team-specific rates (Warriors case study), the DQN's validation ladder
 src/clutch/audit.py  label audit
-app/                 Streamlit dashboard (reads only app/data/), Dockerfile
+src/clutch/update.py this season's games, rosters and injuries for the dashboard
+app/                 Streamlit dashboard: by lineup and league averages (reads only app/data/), Dockerfile
 sql/                 schema, staging views, marts
 results/             reports and figures (RESULTS.md is the summary)
-infra/               Azure Bicep (data platform, dashboard hosting) + setup guide
-tests/               unit tests (synthetic games and parameters, dashboard data layer) + data-quality tests
+infra/               Azure Bicep (data platform, dashboard hosting, Azure ML), training and sweep jobs, setup guide
+tests/               unit tests (synthetic games and parameters, dashboard) + data-quality tests
 ```

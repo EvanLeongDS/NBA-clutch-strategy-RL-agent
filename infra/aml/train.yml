@@ -1,0 +1,18 @@
+# One training run: az ml job create -f infra/aml/train.yml --set inputs.seed=1
+$schema: https://azuremlschemas.azureedge.net/latest/commandJob.schema.json
+display_name: dqn-train
+experiment_name: clutch-dqn
+compute: azureml:cpu-cluster
+environment: azureml:clutch-dqn@latest
+code: ../../src
+inputs:
+  data:
+    type: uri_folder
+    path: azureml:clutch-dqn-data@latest
+  steps: 20000000
+  seed: 0
+command: >-
+  mkdir -p work/processed && cp ${{inputs.data}}/* work/processed/ &&
+  CLUTCH_DATA_DIR=work python -m clutch.agents.dqn train --mlflow --threads 8
+  --name dqn --steps ${{inputs.steps}} --seed ${{inputs.seed}} &&
+  mkdir -p outputs && cp work/processed/dqn/* outputs/

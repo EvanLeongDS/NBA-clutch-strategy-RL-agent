@@ -1,0 +1,16 @@
+name: clutch-dqn
+channels: [conda-forge]
+dependencies:
+  - python=3.12
+  - pip
+  - pip:
+      - --extra-index-url https://download.pytorch.org/whl/cpu
+      - torch>=2.4
+      - numpy>=1.26
+      - pandas>=2.2
+      - pyarrow>=15
+      - scipy>=1.13
+      - gymnasium>=1.0
+      - python-dotenv>=1.0
+      - mlflow-skinny>=2.16
+      - azureml-mlflow>=1.57

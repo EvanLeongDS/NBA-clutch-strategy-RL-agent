@@ -1,0 +1,6 @@
+# What training needs: fitted parameters, real lineup pairs and the answer key (~20 MB).
+# Create infra/aml/data/ with the three files first (see infra/README.md).
+$schema: https://azuremlschemas.azureedge.net/latest/data.schema.json
+name: clutch-dqn-data
+type: uri_folder
+path: ./data

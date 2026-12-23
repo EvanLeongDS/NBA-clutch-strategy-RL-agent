@@ -1,0 +1,312 @@
+"""The DQN's validation ladder (PLAN.md 7.7).
+
+    python -m clutch.eval.ladder --names dqn dqn_s1 dqn_s2      # writes results/DQN.md + figures (~2 min)
+
+1. Reduce to tabular: with league-average players the network must agree with the exact solution in at
+   least 95% of states, with a win-probability error under 1 pp. Repeated on 24 real matchups that were
+   neither trained on nor used to choose settings (the final answer key).
+2. Known edge cases: with a poor free-throw shooter on the floor, does it foul him in particular? With an
+   elite shooter, does it take more 3s when down 3?
+3. Out of support: lineups unlike anything in training are flagged, and the flag is worth something: the
+   network is less accurate on them.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+
+import numpy as np
+
+from clutch import config
+from clutch.agents import dqn
+from clutch.features.current import Ratings
+from clutch.perf import pool
+from clutch.sim.gym_env import observe
+from clutch.sim.matchup import PLAYER_COLS, fit_support, support_distance
+from clutch.sim.model2 import DEF2, OFF2, SHAPE, M, Params2, Solver2
+from clutch.sim.vec_env import States, action_mask
+
+log = logging.getLogger(__name__)
+RESULTS = config.REPO_ROOT / "results"
+OUT = config.PROCESSED_DIR / "ladder.json"
+FT, USE = PLAYER_COLS.index("p_ft"), PLAYER_COLS.index("use")
+THREES = [i for i, a in enumerate(OFF2) if a.endswith("3")]
+TWOS = [i for i, a in enumerate(OFF2)
+        if not a.endswith("3") and a not in ("timeout", "first_look", "run_out")]
+STAR3 = [OFF2.index("star3"), OFF2.index("hold_star3")]
+
+
+def _params() -> Params2:
+    return Params2.from_dict(json.loads((config.PROCESSED_DIR / "sim2_params_full.json").read_text()))
+
+
+def typical_five(r: Ratings, average: np.ndarray, support: dict) -> list[int]:
+    """The real team whose five most-used players are closest to a league-average lineup."""
+    best = None
+    for _, d in r.players[r.players.gp >= 30].groupby("team_id"):
+        ids = list(d.sort_values("minutes", ascending=False).index[:5])
+        x = (r.side(r.five(ids)) - average)[: len(average) - 1] / support["sd"]
+        if best is None or x @ x < best[0]:
+            best = (x @ x, ids)
+    return best[1]
+
+
+def _down3(q: np.ndarray) -> dict:
+    """Down 3 with the ball, 5 to 60 s left, no timeout: how much better the best 3 is than the best 2, and
+    how often the best choice is a 3. q: [states, actions]."""
+    three, two = q[:, THREES].max(1), q[:, TWOS].max(1)
+    look = q[:, OFF2.index("first_look")]
+    return {"edge": 100 * (three - two).mean(), "three": (three >= np.maximum(two, look)).mean(),
+            "star3": (q[:, STAR3].max(1) >= np.delete(q, [*STAR3, OFF2.index("timeout")], 1).max(1)).mean()}
+
+
+def _choices(job) -> dict:
+    """Exact and network choices over a grid of states for one matchup."""
+    names, a, b, kind = job
+    s = Solver2(_params(), a, b).solve(60)
+    if kind == "three":
+        grid = np.indices((56, *SHAPE)).reshape(1 + len(SHAPE), -1)
+        t, (_, *rest) = grid[0] + 5, grid[1:]
+        keep = grid[1] == 0                             # one margin only; the rest of the grid is flags
+        t, rest = t[keep], [x[keep] for x in rest]
+        z = np.zeros_like(t)
+        out = {"exact": s.Q_off[(t, slice(None), 0, M - 3, *rest)]}
+        st = States(z, t, z - 3, z, z, *rest)
+        for n in names:
+            net, mean, std = dqn.load(n)
+            side = [((np.atleast_2d(x) - mean) / std).astype(np.float32) for x in (a, b)]
+            out[n] = dqn.predict(net, observe(st, *side), action_mask(st))[:, : len(OFF2)]
+        legal = ~np.isnan(out["exact"])
+        out = {k: _down3(np.where(legal, q, -1.0)) for k, q in out.items()}
+        return {k: {c: float(x) for c, x in v.items()} for k, v in out.items()}
+    rules = {"exact": tuple(np.nan_to_num(q, nan=-1.0).argmax(1) for q in (s.Q_off, s.Q_def))}
+    for n in names:
+        rules[n] = dqn.policy_rules(*dqn.load(n), a, b, 60)
+    out = {}
+    for n, (_, dfn) in rules.items():       # we defend with no foul to give, up 3 late or behind
+        up3 = dfn[3:25, 0, M + 3, 0].ravel()
+        down = dfn[3:41, 0, M - 6: M, 0].ravel()
+        f = [np.isin(x, (1, 2)) for x in (up3, down)]
+        out[n] = {"up3_foul": f[0].mean(), "up3_him": (up3 == 2).mean(), "down_foul": f[1].mean(),
+                  "down_him": (down == 2).mean()}
+    q = s.Q_def[10, :, 0, M + 3, 0, 0, 1, 1]
+    out["gain_up3_10s"] = {d: float(100 * (q[i] - q[0])) for i, d in enumerate(DEF2)}
+    return {k: {a: float(b) for a, b in v.items()} for k, v in out.items()}
+
+
+def edge_cases(names: list[str], r: Ratings, five: list[int], workers: int) -> dict:
+    p = r.players
+    regular = p[(p.gp >= 40) & (p.minutes / p.gp >= 20)]
+    base = r.five(five)
+    mine = r.side(base)
+    order = np.argsort(base[:, USE])
+    slot = int(order[0])                        # the least-used starter makes way
+    poor = regular.p_ft.idxmin()
+    fouls = {"typical five": base}
+    x = base.copy()
+    x[slot] = r.five([poor])[0]
+    fouls[f"with {p.name[poor]} ({100 * p.p_ft[poor]:.0f}% FT)"] = x
+    y = x.copy()
+    y[slot, FT] = 0.45
+    fouls["with the same player at 45% FT"] = y
+
+    star = int(order[-1])
+    shoot = regular[regular.v_above3 >= 5].p_above3.idxmax()
+    cold = regular[(regular.use >= 18)].p_above3.idxmin()
+    threes = {"typical five": base}
+    for d in (-0.05, 0.05):                      # nothing but the star's 3-point percentages
+        x = base.copy()
+        x[star][[PLAYER_COLS.index("p_above3"), PLAYER_COLS.index("p_corner3")]] += d
+        threes[f"same five, star shoots 3s {'better' if d > 0 else 'worse'} by 5 points"] = x
+    for who in (shoot, cold):
+        x = base.copy()
+        x[star] = r.five([who])[0]
+        x[star, USE] = max(x[star, USE], base[:, USE].max() + 1)          # he is the star of this five
+        threes[f"star is {p.name[who]} ({100 * p.p_above3[who]:.0f}% above the break)"] = x
+    jobs = [(names, mine, r.side(x), "foul") for x in fouls.values()]
+    jobs += [(names, r.side(x), mine, "three") for x in threes.values()]
+    with pool(workers) as ex:
+        out = list(ex.map(_choices, jobs))
+    k = len(fouls)
+    return {"five": [p.name[i] for i in five], "team": p.team[five[0]],
+            "foul": dict(zip(fouls, out[:k], strict=True)), "three": dict(zip(threes, out[k:], strict=True))}
+
+
+def odd_lineups(r: Ratings, rng, n_random: int = 24) -> tuple[list[str], np.ndarray]:
+    """Fives that never play together: extremes, and random draws from the whole league."""
+    p = r.players[(r.players.gp >= 20)]
+    top = lambda c, up: list(p.sort_values(c, ascending=not up).index[:5])             # noqa: E731
+    named = {
+        "five worst free-throw shooters": top("p_ft", False),
+        "five best free-throw shooters": top("p_ft", True),
+        "five best 3-point shooters": top("p_above3", True),
+        "five worst 3-point shooters": top("p_above3", False),
+        "five highest usage": top("use", True), "five lowest usage": top("use", False),
+        "five most rim attempts": top("v_rim", True), "five most corner 3s": top("v_corner3", True)}
+    names, sides = list(named), [r.side(r.five(i)) for i in named.values()]
+    for i in range(n_random):
+        names.append(f"random five {i + 1}")
+        sides.append(r.side(r.five(rng.choice(p.index, 5, replace=False))))
+    return names, np.stack(sides)
+
+
+def support_check(name: str, r: Ratings, support: dict, workers: int, n_states: int = 4000) -> dict:
+    """Accuracy of the network on odd lineups against how far they are from the training lineups."""
+    net, mean, std = dqn.load(name)
+    z = dict(np.load(dqn.FINAL_KEY))
+    names, odd = odd_lineups(r, np.random.default_rng(5))
+    opp = z["b"][1 + np.arange(len(odd)) % (len(z["b"]) - 1)]
+    a = np.concatenate([z["a"][1:], odd])
+    b = np.concatenate([z["b"][1:], opp])
+    with pool(workers) as ex:
+        res = list(ex.map(dqn._solve_key, [(a[i], b[i], 100 + i, n_states) for i in range(len(a))]))
+    dist = np.maximum(support_distance(a, support), support_distance(b, support))
+    rows = []
+    for i, (st, q) in enumerate(res):
+        key = dqn.AnswerKey(mean, std, {"a": a[[i]], "b": b[[i]], "states": st[None], "q": q[None]})
+        g = key.grade(dqn.predict(net, key.x, key.mask))["average"]      # the key's only matchup
+        real = i < len(z["a"]) - 1
+        rows.append({"name": f"unseen game {i + 1}" if real else names[i - len(z["a"]) + 1], "real": real,
+                     "distance": float(dist[i]), "flag": bool(dist[i] > support["limit"]),
+                     "regret_pp": g["regret_pp"], "error_pp": g["error_pp"], "within_tie": g["within_tie"]})
+    return {"limit": support["limit"], "rows": rows}
+
+
+def run(names: list[str], workers: int) -> dict:
+    _, a, b = dqn.training_matchups()
+    support = fit_support(np.concatenate([a, b]))
+    r = Ratings()
+    grades = {}
+    for n in names:
+        net, mean, std = dqn.load(n)
+        key = dqn.AnswerKey(mean, std, dqn.FINAL_KEY)
+        grades[n] = key.grade(dqn.predict(net, key.x, key.mask))
+    log.info("graded")
+    five = typical_five(r, _params().average_side, support)
+    out = {"names": names, "grades": grades, "edge": edge_cases(names, r, five, workers)}
+    log.info("edge cases done")
+    out["support"] = support_check(names[0], r, support, workers)
+    OUT.write_text(json.dumps(out, indent=1))
+    return out
+
+
+# ------------------------------------------------------------------------------- report
+def _run(name: str) -> dict | None:
+    f = dqn.RUNS / f"{name}.json"
+    return json.loads(f.read_text()) if f.exists() else None
+
+
+def plot_learning(names: list[str], path) -> None:
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    from clutch.eval import style
+    style.apply(plt)
+    fig, ax = plt.subplots(1, 2, figsize=(10, 3.6), layout="constrained")
+    for i, n in enumerate(names):
+        h = _run(n)["history"]
+        x = [r["step"] / 1e6 for r in h]
+        kw = {"color": style.SERIES[0], "alpha": 1 if i == 0 else 0.45, "lw": 2 if i == 0 else 1.3}
+        label = "DQN (three seeds)" if i == 0 else None
+        ax[0].plot(x, [r["unseen"]["regret_pp"] for r in h], label=label, **kw)
+        ax[1].plot(x, [100 * r["unseen"]["clear"] for r in h], label=label, **kw)
+    sb3 = _run("sb3")
+    if sb3:
+        x = [r["step"] / 1e6 for r in sb3["history"]]
+        kw = {"color": style.SERIES[1], "label": "Stable-Baselines3 DQN"}
+        ax[0].plot(x, [r["unseen"]["regret_pp"] for r in sb3["history"]], **kw)
+        ax[1].plot(x, [100 * r["unseen"]["clear"] for r in sb3["history"]], **kw)
+    ax[0].set(yscale="log", ylabel="win probability lost per decision (points, log scale)")
+    ax[1].set(ylabel="agreement on clear decisions (%)", ylim=(None, 101))
+    for a in ax:
+        a.set_xlabel("decisions played (millions)")
+        a.grid(lw=0.5)
+    ax[0].legend(frameon=False, fontsize=8)
+    fig.savefig(path, dpi=150)
+    plt.close(fig)
+
+
+def _pct(x: float, d: int = 1) -> str:
+    return f"{100 * x:.{d}f}%"
+
+
+def tables(out: dict) -> dict[str, list[str]]:
+    """Markdown tables for results/DQN.md."""
+    t = {}
+    rows = ["| Seed | Matchups | Same action | Within 0.25 pp of the best | Clear decisions right | "
+            "Win probability lost per decision | Win-probability error, mean / 99th percentile |",
+            "|---|---|---|---|---|---|---|"]
+    for i, n in enumerate(out["names"]):
+        for k, label in (("average", "league-average players"), ("unseen", "24 unseen real matchups")):
+            g = out["grades"][n][k]
+            rows.append(f"| {i} | {label} | {_pct(g['same_action'])} | {_pct(g['within_tie'])} | "
+                        f"{_pct(g['clear'])} | {g['regret_pp']:.3f} pp | {g['error_pp']:.2f} / "
+                        f"{g['error99_pp']:.2f} pp |")
+    t["grades"] = rows
+    n = out["names"][0]
+    rows = ["| Opponent's lineup | Up 3, last 24 s: fouls him (DQN / exact) | Behind, last 40 s: fouls him "
+            "(DQN / exact) | Up 3, 10 s: fouling him beats defending by (exact) |", "|---|---|---|---|"]
+    for k, v in out["edge"]["foul"].items():
+        rows.append(f"| {k} | {_pct(v[n]['up3_him'], 0)} / {_pct(v['exact']['up3_him'], 0)} | "
+                    f"{_pct(v[n]['down_him'], 0)} / {_pct(v['exact']['down_him'], 0)} | "
+                    f"{v['gain_up3_10s']['foul_worst']:+.1f} pp |")
+    t["foul"] = rows
+    rows = ["| Our lineup | Best 3 minus best 2, points of win probability: exact | "
+            + " | ".join(f"seed {i}" for i in range(len(out["names"]))) + " | How often a 3 is best: exact | "
+            + " | ".join(f"seed {i}" for i in range(len(out["names"]))) + " |",
+            "|---|" + "---|" * (2 + 2 * len(out["names"]))]
+    for k, v in out["edge"]["three"].items():
+        who = ("exact", *out["names"])
+        rows.append(f"| {k} | " + " | ".join(f"{v[w]['edge']:+.2f}" for w in who) + " | "
+                    + " | ".join(_pct(v[w]["three"], 0) for w in who) + " |")
+    t["three"] = rows
+    r = out["support"]["rows"]
+    rows = ["| Lineups | Matchups | Flagged | Win probability lost per decision | Win-probability error |",
+            "|---|---|---|---|---|"]
+    for label, k in (("Real, unseen games", lambda x: x["real"]),
+                     ("Invented, not flagged", lambda x: not x["real"] and not x["flag"]),
+                     ("Invented, flagged", lambda x: not x["real"] and x["flag"])):
+        d = [x for x in r if k(x)]
+        if d:
+            rows.append(f"| {label} | {len(d)} | {sum(x['flag'] for x in d)} | "
+                        f"{np.mean([x['regret_pp'] for x in d]):.3f} pp | "
+                        f"{np.mean([x['error_pp'] for x in d]):.2f} pp |")
+    t["support"] = rows
+    sweep = _run("sweep")
+    if sweep:
+        rows = ["| Setting | Clear decisions right | Win probability lost per decision | Error |",
+                "|---|---|---|---|"]
+        for x in sorted(sweep["rows"], key=lambda x: x["unseen_regret_pp"]):
+            rows.append(f"| {x['setting']} | {_pct(x['unseen_clear'])} | {x['unseen_regret_pp']:.3f} pp | "
+                        f"{x['unseen_error_pp']:.2f} pp |")
+        t["sweep"] = rows
+    sb3 = _run("sb3")
+    if sb3:
+        g = sb3["history"][-1]
+        t["sb3"] = [f"{g['step'] / 1e6:.1f}M decisions, {g['minutes']:.0f} min: clear decisions "
+                    f"{_pct(g['unseen']['clear'])}, lost {g['unseen']['regret_pp']:.3f} pp, "
+                    f"error {g['unseen']['error_pp']:.2f} pp"]
+    return t
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(prog="python -m clutch.eval.ladder")
+    ap.add_argument("--names", nargs="+", default=["dqn"])
+    ap.add_argument("--workers", type=int, default=10)
+    ap.add_argument("--report-only", action="store_true")
+    args = ap.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
+    out = json.loads(OUT.read_text()) if args.report_only else run(args.names, args.workers)
+    plot_learning(out["names"], RESULTS / "figures" / "dqn_learning.png")
+    for rows in tables(out).values():
+        print("\n".join(rows) + "\n")
+    for x in sorted(out["support"]["rows"], key=lambda x: x["distance"]):
+        print(f"{x['name']:34s} {x['distance']:6.1f} {'FLAG' if x['flag'] else '    '} "
+              f"regret {x['regret_pp']:.3f} error {x['error_pp']:.2f}")
+
+
+if __name__ == "__main__":
+    main()

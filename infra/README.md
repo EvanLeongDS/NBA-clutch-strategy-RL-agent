@@ -105,3 +105,36 @@ University tenants often block students from creating app registrations. If `az 
 ### Tear down
 
 `az containerapp delete -g rg-nba-clutch -n $APP` stops all compute; `az acr delete -n $ACR` removes the registry charge.
+
+## Azure ML (week 6)
+
+`infra/aml.bicep` adds an Azure Machine Learning workspace and a low-priority CPU cluster that scales to zero. Training one network takes about 15 minutes on a laptop CPU, so the cloud is only worth it for sweeps, where it runs trials side by side. The network is a small MLP; a GPU would sit idle, so the cluster is CPU only.
+
+```bash
+az extension add -n ml
+az deployment group create -g rg-nba-clutch -f infra/aml.bicep
+az configure --defaults group=rg-nba-clutch workspace=mlw-nbaclutch
+
+# environment and data (fitted parameters, real lineup pairs, answer key)
+az ml environment create -f infra/aml/environment.yml
+mkdir -p infra/aml/data
+cp data/processed/{sim2_params_full.json,sides_full.npz,dqn_key.npz} infra/aml/data/
+az ml data create -f infra/aml/data.yml
+
+az ml job create -f infra/aml/train.yml --set inputs.seed=1     # one run
+az ml job create -f infra/aml/sweep.yml                         # 24 trials, 4 at a time
+```
+
+Every run logs its settings, learning curve and scores against the exact solutions to MLflow (`unseen_regret_pp` is the metric the sweep minimizes). To register the best network and use it in the dashboard:
+
+```bash
+az ml job download -n <best-trial-name> -p best
+MODEL=$(find best -name trial.pt)
+az ml model create --name clutch-dqn --type custom_model --path $MODEL
+cp $MODEL data/processed/dqn/dqn.pt
+python -m clutch.eval.ladder && python -m clutch.eval.bundle    # validate it, then export to app/data/
+```
+
+- **Quota:** student subscriptions often start with none for low-priority nodes. If the cluster fails to start, request it (Portal → Quotas → Machine learning) or deploy with `-p vmPriority=Dedicated maxNodes=1`.
+- **Cost:** nothing runs while idle (0 nodes). 24 trials of about 10 minutes on `Standard_D8s_v3` are about 4 node-hours. Check the current price for your region before starting.
+- **Tear down:** `az ml workspace delete -n mlw-nbaclutch --all-resources --permanently-delete`.

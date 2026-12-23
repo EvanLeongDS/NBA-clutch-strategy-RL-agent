@@ -10,7 +10,7 @@ COPY requirements.txt .
 RUN pip install -r requirements.txt
 
 COPY .streamlit ./.streamlit
-COPY core.py dashboard.py ./
+COPY *.py ./
 COPY data ./data
 
 RUN useradd --create-home --uid 10001 dashboard

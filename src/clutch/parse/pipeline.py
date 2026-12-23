@@ -27,9 +27,9 @@ from clutch.parse.possessions import build_possessions
 log = logging.getLogger(__name__)
 
 
-def build_games_table() -> pd.DataFrame:
+def build_games_table(seasons: list[str] | None = None) -> pd.DataFrame:
     """One row per game from the LeagueGameFinder team-game rows."""
-    frames = [fetch.load_games(s, st) for s in config.SEASONS for st in config.SEASON_TYPES
+    frames = [fetch.load_games(s, st) for s in seasons or config.SEASONS for st in config.SEASON_TYPES
               if fetch.games_path(s, st).exists()]
     tg = pd.concat(frames, ignore_index=True)
     # "A vs. B" -> A is home; "A @ B" -> B is home. Neutral-site games (Paris, Mexico

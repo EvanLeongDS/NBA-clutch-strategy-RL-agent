@@ -27,6 +27,10 @@ SEASONS = [
 ]
 SEASON_TYPES = ["Regular Season", "Playoffs"]
 
+# The season being played. Never used to fit or validate anything: `python -m clutch.update` uses it to keep
+# the dashboard's ratings, rosters and injuries current. When it ends, move it into SEASONS.
+CURRENT_SEASON = "2026-27"
+
 # Definition of a "clutch" situation for this project.
 CLUTCH_SECONDS = 120  # last 2:00 of the 4th quarter or any overtime
 CLUTCH_MARGIN = 6  # score within 6 points

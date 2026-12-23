@@ -1,0 +1,53 @@
+# Hyperparameter sweep: az ml job create -f infra/aml/sweep.yml
+# Trials are scored on exact solutions for matchups they never trained on (unseen_regret_pp: win
+# probability given up per decision, in points).
+$schema: https://azuremlschemas.azureedge.net/latest/sweepJob.schema.json
+type: sweep
+display_name: dqn-sweep
+experiment_name: clutch-dqn
+compute: azureml:cpu-cluster
+sampling_algorithm: random
+search_space:
+  lr:
+    type: choice
+    values: [0.0003, 0.001, 0.003]
+  tau:
+    type: choice
+    values: [0.05, 0.15, 0.3]
+  hidden:
+    type: choice
+    values: [128, 256, 512]
+  layers:
+    type: choice
+    values: [2, 3]
+  per_alpha:
+    type: choice
+    values: [0.0, 0.5, 0.7]
+  eps_end:
+    type: choice
+    values: [0.05, 0.1, 0.2]
+objective:
+  goal: minimize
+  primary_metric: unseen_regret_pp
+limits:
+  max_total_trials: 24
+  max_concurrent_trials: 4
+  timeout: 14400
+early_termination:
+  type: median_stopping
+  evaluation_interval: 1
+  delay_evaluation: 8
+trial:
+  environment: azureml:clutch-dqn@latest
+  code: ../../src
+  command: >-
+    mkdir -p work/processed && cp ${{inputs.data}}/* work/processed/ &&
+    CLUTCH_DATA_DIR=work python -m clutch.agents.dqn train --mlflow --threads 8 --name trial --steps 20e6
+    --lr ${{search_space.lr}} --tau ${{search_space.tau}} --hidden ${{search_space.hidden}}
+    --layers ${{search_space.layers}} --per_alpha ${{search_space.per_alpha}}
+    --eps_end ${{search_space.eps_end}} &&
+    mkdir -p outputs && cp work/processed/dqn/* outputs/
+inputs:
+  data:
+    type: uri_folder
+    path: azureml:clutch-dqn-data@latest
