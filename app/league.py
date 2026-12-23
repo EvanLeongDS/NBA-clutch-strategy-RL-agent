@@ -1,7 +1,7 @@
-"""League averages page (Phase 1): any game state, average players.
+"""By team page (Phase 1): any game state, for the league average or any team.
 
-Pick a game state; see the action with the highest win probability, every action's win probability with
-its 95% bootstrap band, and what real coaches did in similar states.
+Pick a team and a game state; see the action with the highest win probability, every action's win
+probability with its 95% bootstrap band, and what real coaches (and that team) did in similar states.
 """
 
 from __future__ import annotations
@@ -11,6 +11,7 @@ import core
 import pandas as pd
 import streamlit as st
 
+RATES = (("fg2", "2s"), ("fg3", "3s"), ("ft", "free throws"), ("oreb", "offensive rebounds"))
 BLUE, GRAY, TEXT, TEXT_2 = "#257de0", "#c4c4c4", "#191919", "#666666"
 
 
@@ -29,13 +30,26 @@ def _decisions() -> pd.DataFrame:
     return core.load_decisions()
 
 
-meta = _meta()
+@st.cache_data
+def _teams() -> dict:
+    return core.load_teams()
+
+
+meta, teams = _meta(), _teams()
+seasons_team = f"{teams['seasons'][0]} to {teams['seasons'][-1]}"
+teams = teams["teams"]
+groups = core.team_groups(teams)
 
 with st.sidebar:
+    st.header("Team")
+    group = st.selectbox("Conference or division", list(groups), key="group")
+    # one key per group, so another group starts from the league average instead of a team it does not have
+    team = st.selectbox("Team", ["league", *groups[group]], key=f"team_{group}",
+                        format_func=lambda k: teams[k]["name"] if k in teams else "League average",
+                        help=f"A team's own shooting, free throws and offensive rebounding ({seasons_team}, "
+                             "pulled toward the league average) when it has the ball. Everything else is "
+                             "league-wide.")
     st.header("Game state")
-    team = st.radio("Team", ["league", "gsw"], format_func=lambda k: meta["teams"][k],
-                    help="Warriors: their shooting, free throws and rebounding (2023-24 to 2025-26, "
-                         "shrunk toward the league) when they have the ball. Everything else is league-wide.")
     t = st.slider("Seconds left", 1, 120, 30)
     margin = st.slider("Our margin", -10, 10, -2, help="Our score minus theirs.")
     has_ball = st.radio("Possession", ["We have the ball", "They have the ball"]) == "We have the ball"
@@ -50,20 +64,25 @@ v_opt, v_coach = core.win_now(tab, s)
 
 st.title("End-of-game decisions")
 fouls = (" · we have a foul to give" if ftg_us else "") + (" · they have a foul to give" if ftg_them else "")
-st.caption(f"{meta['teams'][team]} · {s.describe()}{fouls}")
+us = teams.get(team)
+st.caption(f"{us['name'] if us else 'League average'} · {s.describe()}{fouls}")
+if us:
+    r = us["rates"]
+    st.caption(f"{us['short']}, {seasons_team} (league average in brackets): "
+               + ", ".join(f"{name} {100 * r[k][0]:.1f}% ({100 * r[k][1]:.1f}%)" for k, name in RATES) + ".")
 
-c1, c2, c3, c4 = st.columns(4)
-c1.metric("Best action", rec["label"])
-c2.metric("Win probability, playing optimally", f"{v_opt:.1%}")
-c3.metric("Win probability, playing like real coaches", f"{v_coach:.1%}",
-          delta=f"{100 * (v_coach - v_opt):+.1f} pp", delta_color="normal")
-if pd.notna(rec["confidence"]):
-    c4.metric("Bootstrap refits that agree", f"{rec['confidence']:.0%}")
+with st.container(horizontal=True, gap="large"):      # wraps on narrow screens; columns would cut the labels
+    st.metric("Best action", rec["label"], width="content")
+    st.metric("Win probability, playing optimally", f"{v_opt:.1%}", width="content")
+    st.metric("Win probability, playing like real coaches", f"{v_coach:.1%}", width="content",
+              delta=f"{100 * (v_coach - v_opt):+.1f} pp", delta_color="normal")
+    if pd.notna(rec["confidence"]):
+        st.metric("Bootstrap refits that agree", f"{rec['confidence']:.0%}", width="content")
 if rec["near_tie"]:
     st.info(f"Near tie: the best two options are within {100 * rec['gap']:.2f} percentage points. "
             "The choice matters little here.")
 
-left, right = st.columns([3, 2], gap="large")
+left, right = st.columns(2, gap="medium")
 
 with left:
     st.subheader("Win probability by action")
@@ -116,14 +135,15 @@ with right:
 
     seasons = f"{meta['fit_seasons'][0]} to {meta['fit_seasons'][-1]}"
     rows = [_rows(shares, f"All teams (n = {n:,}), {seasons}")]
-    if team == "gsw":
-        g_shares, g_n = core.similar_decisions(dec, s, team_id=meta["gsw_team_id"],
-                                               seasons=meta["gsw_seasons"])
+    if us:
+        g_shares, g_n = core.similar_decisions(dec, s, team_id=us["id"], seasons=_teams()["seasons"])
         if g_n:
-            g_seasons = f"{meta['gsw_seasons'][0]} to {meta['gsw_seasons'][-1]}"
-            rows.append(_rows(g_shares, f"Warriors (n = {g_n:,}), {g_seasons}"))
+            rows.append(_rows(g_shares, f"{us['short']} (n = {g_n:,}), {seasons_team}"))
     st.caption(f"Possessions with the same margin and possession, starting within ±{w} s of this moment "
                "(last 2:00 of the 4th quarter or overtime). The labels come from play-by-play.")
+    if us and g_n < 10:
+        st.caption(f"Only {g_n} {us['short']} possession{'s' if g_n != 1 else ''} like this: too few to "
+                   "show a habit." if g_n else f"The {us['short']} had no possession like this.")
     if n == 0:
         st.write("No real possessions in this state.")
     else:

@@ -151,7 +151,7 @@ def _tailoring(q_team: np.ndarray, q_league: np.ndarray) -> tuple[np.ndarray, np
     return qt.max(axis=1) - qt[np.arange(len(qt)), il], qt.argmax(axis=1) != il
 
 
-def _q_slices(s: Solver) -> tuple[np.ndarray, np.ndarray]:
+def q_slices(s: Solver) -> tuple[np.ndarray, np.ndarray]:
     """Action values the dashboard needs: offense at p=0 [t, a, m, fs, fo]; defense at p=1
     [t, (defend, foul), m, fs, fo]; t = 1..120."""
     q_off = s.Q_off[1:, :, :, 0].astype(np.float32)
@@ -241,7 +241,7 @@ def evaluate(pdict: dict, shift: dict, F: dict, mult: pd.Series | None = None, d
     out["gsw.opt3.gsw"] = wsh @ (_value_group(gsc.off_best[shots]) == "3") / wsh.sum()
     out["gsw.opt3.league"] = wsh @ (_value_group(lsc.off_best[shots]) == "3") / wsh.sum()
 
-    extras = {"q_league": _q_slices(S["Optimal"]), "q_gsw": _q_slices(G["Optimal"])}
+    extras = {"q_league": q_slices(S["Optimal"]), "q_gsw": q_slices(G["Optimal"])}
     if detail:
         extras.update({"S": S, "G": G, "sc": sc, "lr": lr, "gsc": gsc, "lsc": lsc, "glr": glr})
     return out, arr, extras
@@ -267,23 +267,22 @@ def bootstrap(inp: dict, F: dict, rates: pd.DataFrame, reps: int, seed: int, hal
             q[k][1].append(ex[f"q_{k}"][1])
         if (b + 1) % 10 == 0 or b == 0:
             log.info("bootstrap %d/%d (%.1f s per refit)", b + 1, reps, (time.time() - t0) / (b + 1))
-    bands = {}
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", RuntimeWarning)   # all-NaN slices = illegal actions
-        for k, (qo, qd) in q.items():
-            qo, qd = np.stack(qo), np.stack(qd)
-            best = np.where(np.isnan(qo), -np.inf, qo).argmax(axis=2)        # [rep, t, m, fs, fo]
-            bands[k] = {
-                "q_off_lo": np.nanpercentile(qo, 2.5, axis=0).astype(np.float32),
-                "q_off_hi": np.nanpercentile(qo, 97.5, axis=0).astype(np.float32),
-                "q_def_lo": np.percentile(qd, 2.5, axis=0).astype(np.float32),
-                "q_def_hi": np.percentile(qd, 97.5, axis=0).astype(np.float32),
-                "p_best_off": np.stack([(best == a).mean(0) for a in range(len(OFF_ACTIONS))],
-                                       axis=1).astype(np.float32),
-                "p_best_def": (qd[:, :, 1] > qd[:, :, 0]).mean(0).astype(np.float32),
-            }
     return {"scalars": pd.DataFrame(scal), "arrays": {k: np.stack(v) for k, v in arrs.items()},
-            "bands": bands, "reps": reps, "seed": seed}
+            "bands": {k: bands(np.stack(qo), np.stack(qd)) for k, (qo, qd) in q.items()},
+            "reps": reps, "seed": seed}
+
+
+def bands(qo: np.ndarray, qd: np.ndarray) -> dict[str, np.ndarray]:
+    """95% bands and the share of refits in which each action is best, from q_slices stacked by refit."""
+    best = np.where(np.isnan(qo), -np.inf, qo).argmax(axis=2)        # [rep, t, m, fs, fo]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)              # all-NaN slices = illegal actions
+        lo, hi = np.nanpercentile(qo, [2.5, 97.5], axis=0).astype(np.float32)
+    dlo, dhi = np.percentile(qd, [2.5, 97.5], axis=0).astype(np.float32)
+    return {"q_off_lo": lo, "q_off_hi": hi, "q_def_lo": dlo, "q_def_hi": dhi,
+            "p_best_off": np.stack([(best == a).mean(0) for a in range(len(OFF_ACTIONS))],
+                                   axis=1).astype(np.float32),
+            "p_best_def": (qd[:, :, 1] > qd[:, :, 0]).mean(0).astype(np.float32)}
 
 
 def ci(boot: dict | None, key: str) -> tuple[float, float]:
@@ -482,19 +481,21 @@ def plot_gsw_shift(s_league: Solver, s_gsw: Solver, path) -> None:
 
 
 # ------------------------------------------------------------------------------ dashboard data
-def export_app(pdict: dict, ex: dict, boot: dict | None, rates: pd.DataFrame, inp: dict,
-               point: dict) -> None:
+def app_tables(opt: Solver, coach: Solver, pdict: dict, band: dict | None) -> dict[str, np.ndarray]:
+    """One team's file for the dashboard. Rounded (0.001 points; bands 0.01) so that 31 files stay small."""
+    q_off, q_def = q_slices(opt)
+    a = {"q_off": q_off, "q_def": q_def, "v_opt": opt.V[1:], "v_coach": coach.V[1:],
+         "coach_off": np.asarray(pdict["policy_off"])[1:], "coach_def": np.asarray(pdict["policy_def"])[1:]}
+    return {**{k: np.round(x.astype(np.float32), 5) for k, x in a.items()},
+            **{k: np.round(x, 4) for k, x in (band or {}).items()}}
+
+
+def export_app(pdict: dict, ex: dict, boot: dict | None, inp: dict, point: dict) -> None:
+    """The league table, the real decisions and the page's text. eval/teams.py adds every team's table."""
     APP_DATA.mkdir(parents=True, exist_ok=True)
-    for key, opt, coach in (("league", ex["S"]["Optimal"], ex["S"]["Real coaches"]),
-                            ("gsw", ex["G"]["Optimal"], ex["G"]["Real coaches"])):
-        q_off, q_def = _q_slices(opt)
-        a = {"q_off": q_off, "q_def": q_def,
-             "v_opt": opt.V[1:].astype(np.float32), "v_coach": coach.V[1:].astype(np.float32),
-             "coach_off": np.asarray(pdict["policy_off"], dtype=np.float32)[1:],
-             "coach_def": np.asarray(pdict["policy_def"], dtype=np.float32)[1:]}
-        if boot and boot["reps"]:
-            a.update(boot["bands"][key])
-        np.savez_compressed(APP_DATA / f"q_{key}.npz", **a)
+    np.savez_compressed(APP_DATA / "q_league.npz", **app_tables(
+        ex["S"]["Optimal"], ex["S"]["Real coaches"], pdict,
+        boot["bands"]["league"] if boot and boot["reps"] else None))
     d = inp["decisions"]
     cols = ["season", "season_type", "t", "m", "ftg_off", "ftg_def", "offense_team_id", "defense_team_id",
             "def_action", "off_action", "first_attempt_value"]
@@ -503,11 +504,7 @@ def export_app(pdict: dict, ex: dict, boot: dict | None, rates: pd.DataFrame, in
     meta = {
         "generated": date.today().isoformat(), "fit_seasons": config.SEASONS,
         "bootstrap_reps": boot["reps"] if boot else 0, "off_actions": list(OFF_ACTIONS),
-        "def_actions": ["defend", "foul"], "teams": {"league": "League average",
-                                                     "gsw": "Golden State Warriors"},
-        "gsw_team_id": GSW, "gsw_seasons": GSW_SEASONS,
-        "gsw_rates": rates[["stat", "team", "league", "shrunk", "shift", "attempts"]].to_dict("records"),
-        "team_abbr": {str(k): v for k, v in inp["names"].items()},
+        "def_actions": ["defend", "foul"],
         "headline": {"wins82_optimal": point["wins82.Optimal"], "regret82_total": point["regret82.total"]},
     }
     (APP_DATA / "meta.json").write_text(json.dumps(meta, indent=1), encoding="utf-8")
@@ -781,7 +778,7 @@ def main() -> None:
     plot_regret(arr["regret_cells"], FIGS / "regret_map.png")
     plot_gsw_shift(ex["S"]["Optimal"], ex["G"]["Optimal"], FIGS / "gsw_policy_shift.png")
     write_report(point, arr, ex, boot, rates, F, inp, gsw_behavior(F, ex))
-    export_app(pdict, ex, boot, rates, inp, point)
+    export_app(pdict, ex, boot, inp, point)
     log.info("wrote %s and %s", RESULTS / "EVALUATION.md", APP_DATA)
 
 

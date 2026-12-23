@@ -2,9 +2,13 @@
 
 An RL agent that learns what to do in the last 2 minutes of close NBA games (shoot a 2 or a 3, foul on purpose, or hold for the last shot), then checks real coaches' decisions against it.
 
-A "clutch" situation here is the last 2:00 of the 4th quarter or overtime with the score within 6 points. See [PLAN.md](PLAN.md) for the full roadmap: data, simulator, value iteration and Q-learning, evaluation, a Streamlit dashboard, then a Deep Q-Network on Azure ML.
+A "clutch" situation here is the last 2:00 of the 4th quarter or overtime with the score within 6 points. See [PLAN.md](PLAN.md) for the full roadmap: data, simulator, value iteration and Q-learning, evaluation, a Streamlit dashboard, then player-level detail and a Deep Q-Network.
 
-**Status:** Phase 1 (weeks 1 to 3) is done: data, a simulator that passes its validation gate on a held-out season, exact and Q-learning agents, and the evaluation against real coaches with a dashboard. Inside the simulator the optimal policy is worth about 1.2 wins per team per season ([results/RESULTS.md](results/RESULTS.md)). The dashboard is ready to deploy to Azure Container Apps.
+**Status:** both phases are done ([results/RESULTS.md](results/RESULTS.md)).
+
+- **Phase 1 (weeks 1 to 3):** data, a simulator that passes its validation gate on a held-out season, exact and Q-learning agents, and the evaluation against real coaches. Inside that simulator the optimal policy is worth about 1.2 wins per team per season.
+- **Phase 2 (weeks 4 to 7):** the ten real players, shot locations, timeouts, and a Deep Q-Network. In the more detailed simulator the Phase 1 policy is worth 0.8 wins and the best policy 1.3. Knowing who is on the floor accounts for only 0.02 of that. The network passes three of its four checks: it does not react enough to who takes the shot when down 3.
+- **Not run yet:** the dashboard is ready for Azure Container Apps but not deployed. The network was trained on a laptop; the Azure ML jobs in [`infra/aml/`](infra/aml/) are written and checked offline only.
 
 ## Data
 
@@ -167,9 +171,57 @@ Every number here is measured inside the simulator, so it is an upper bound on w
 
 ![Warriors policy shift](results/figures/gsw_policy_shift.png)
 
-**Dashboard.** [`app/dashboard.py`](app/dashboard.py) (Streamlit) takes a game state (seconds, margin, possession, fouls to give, league or Warriors). It shows the best action, every action's win probability with its bootstrap band and the share of refits that agree, and what real teams did in similar states. It reads precomputed tables in `app/data/`, so it needs no database and answers instantly. It is packaged for Azure Container Apps ([`app/Dockerfile`](app/Dockerfile), [`infra/dashboard.bicep`](infra/dashboard.bicep), setup in [infra/README.md](infra/README.md#dashboard-week-3)).
+**Dashboard, by team.** One page of [`app/dashboard.py`](app/dashboard.py) (Streamlit) takes a game state (seconds, margin, possession, fouls to give) and either the league average or any of the 30 teams, picked from a menu of conferences and divisions. The other teams get what the Warriors got in the case study: their own shooting, free throws and offensive rebounding from 2023-24 to 2025-26, and their own clutch decisions ([`eval/teams.py`](src/clutch/eval/teams.py)). It shows the best action, every action's win probability with its bootstrap band and the share of refits that agree, and what real coaches, and that team, did in similar states. It reads precomputed tables in `app/data/`, so it needs no database and answers instantly. It is packaged for Azure Container Apps ([`app/Dockerfile`](app/Dockerfile), [`infra/dashboard.bicep`](infra/dashboard.bicep), setup in [infra/README.md](infra/README.md#dashboard-week-3)).
 
 **Caveats.** The gains assume the simulator is right, and the policy is optimal for the simulator. Make rates come from the shots teams chose to take, which favors 3s and quick shots where the model recommends them. Team rates are shrunk, so team policies are conservative. Shooter, matchup, play call and court position are not modeled; a last-second heave is a 3 by necessity.
+
+## Phase 2: who is on the floor (weeks 4 to 7)
+
+Phase 1 plays every game with average players. Phase 2 puts the ten players on the floor into the model.
+
+**Outcome models (week 4).** Seven small models predict who shoots and from where, whether it goes in, fouls, rebounds, turnovers and free throws, from ratings that use only earlier games. All 7 beat the league average on held-out 2025-26 games, 5 of them clearly ([results/OUTCOME_MODELS.md](results/OUTCOME_MODELS.md)). Lineups are rebuilt from substitutions and match the official rotations in 98% of possessions checked.
+
+**Simulator v2 (week 5).** Adds real lineups, shot locations, timeouts and a choice of whom to foul. It passes the same gate as v1 (−1.4 pp on 432 held-out games) and gives the same answers as v1 when all ten players are average ([results/VALIDATION_V2.md](results/VALIDATION_V2.md)). It is also a Gymnasium environment with action masking.
+
+**DQN (week 6).** A Double DQN with dueling heads and prioritized replay, in plain PyTorch, takes the situation and both lineups. The exact solution of any one matchup is its answer key, never its teacher ([results/DQN.md](results/DQN.md)).
+
+| Validation ladder, three seeds | |
+|---|---|
+| With average players, agrees with the exact policy (target 95%) | ✅ 97 to 98% |
+| Fouls their weakest free-throw shooter in particular | ✅ |
+| Takes more 3s when down 3 with a better shooter | ❌ hardly reacts to who is shooting |
+| Flags unusual lineups, and is less accurate on them | ✅ |
+
+"Agrees" means within 0.25 points of win probability of the best action. On 24 games it never saw, it gets 99% of the clear decisions right (those where the best action leads by a point or more).
+
+### How much do player-level details add? (week 7)
+
+| Policy | Win % in games close at 2:00 | Wins per team per 82 games, vs real coaches |
+|---|---|---|
+| Real coaches | 50.0% | reference |
+| Phase 1 policy (tabular, v1 simulator) | 52.7% | +0.77 (0.74 to 0.81) |
+| Also calls its own timeouts | 53.2% | +0.92 (0.89 to 0.96) |
+| Also picks the spot, the star, and whom to foul | 54.4% | +1.25 (1.20 to 1.30) |
+| DQN (sees both lineups) | 54.0% | +1.16 (1.11 to 1.22) |
+| Exact optimum for each pair of lineups | 54.4% | +1.27 (1.21 to 1.32) |
+
+- **More choices are worth 0.48 wins per team per season** on top of Phase 1: 0.33 from choosing the spot (often the rim rather than just "a 2"), the star and whom to foul, 0.10 from timeouts, and the rest from solving in the better simulator.
+- **Phase 1 was too optimistic about itself.** Its policy is worth 0.77 wins here, against 1.22 in its own simulator on the same games. The likely reason is that a team now has to spend time finding the shot it asks for.
+- **Knowing which ten players are on the floor adds 0.02.** Clock and score decide the end of a game far more than who is on the floor does, at least in what this model can see.
+- **The DQN** is worth 0.39 wins more than the Phase 1 policy, but 0.09 less than the best fixed policy that ignores the lineups. What it offers is one network that answers instantly for any two lineups.
+- **Foul up 3? With 15 seconds or less, always:** it was better for all 600 real lineup pairs tested. **With about 24 seconds left, it depends on who you'd send to the line:** 76% of lineups should foul when the weakest free-throw shooter is under 55%, and 16% when that player makes 70% or more.
+
+![foul up 3](results/figures/foul_up3_by_shooter.png)
+
+These gains are upper bounds, like those of Phase 1. The largest assumption is how fast a team finds the shot it wants: if hunting for one were no faster than normal offense, the best policy would gain 3.8 points of win probability instead of 4.4 ([results/EVALUATION_V2.md](results/EVALUATION_V2.md)).
+
+### Zone defense
+
+Public play-by-play does not say when a team plays zone. Of the three options in PLAN.md §7.5 this project uses the third, zone as a scenario to vary: labeled possessions (Synergy) are paid, and team-level zone rates would say nothing about the possession at hand. Down 2 with 10 seconds left it changes the answer: a 2 is 1.2 points better against a normal defense, and a 3 is 0.7 points better against a zone that gives up 20% more looks from three.
+
+### Dashboard, by lineup
+
+The first page of the dashboard: pick two teams and the five players on each side, and the recommendation follows at once. The player menus list each team's current roster, with injured players marked. It warns when a lineup is unlike the ones the network was trained on, and when the best options are too close to call.
 
 ## Quickstart
 
@@ -189,6 +241,7 @@ python -m clutch.eval.policy        # optimal policy → results/POLICY.md
 python -m clutch.agents             # Q-learning vs. the exact solution → results/QLEARNING.md
 python -m clutch.sim.params --include-holdout --out data/processed/sim_params_full.json   # for future games
 python -m clutch.eval.compare       # policy comparison + bootstrap → results/EVALUATION.md, app/data/ (~15 min)
+python -m clutch.eval.teams         # the dashboard's tables for all 30 teams (~7 min)
 pytest -q
 
 pip install -e ".[dashboard]"
@@ -212,10 +265,10 @@ python -m clutch.agents.dqn key                         # exact answers to grade
 python -m clutch.agents.dqn sweep                       # settings, one change at a time
 python -m clutch.agents.dqn train --name dqn            # train the network
 python -m clutch.agents.sb3_baseline                    # Stable-Baselines3 sanity check
-python -m clutch.eval.ladder                            # validation ladder → tables for results/DQN.md
+python -m clutch.eval.ladder                            # validation ladder → results/DQN.md
 python -m clutch.eval.compare2 run                      # DQN vs Phase 1 vs coaches (~10 min)
 python -m clutch.eval.compare2 sensitivity              # zone defense, how fast a shot can be found
-python -m clutch.eval.compare2 report                   # figures and tables for results/EVALUATION_V2.md
+python -m clutch.eval.compare2 report                   # → results/EVALUATION_V2.md
 python -m clutch.eval.bundle                            # network and ratings → app/data/
 ```
 
@@ -268,10 +321,10 @@ src/clutch/sim/      parameter fitting, exact solver, Monte Carlo simulator; v2 
                      (params2, matchup, model2, vec_env) and its Gymnasium environment (gym_env)
 src/clutch/agents/   tabular Q-learning, DQN, Stable-Baselines3 baseline
 src/clutch/eval/     validation gates, optimal-policy report, policy comparisons, decision regrets,
-                     team-specific rates (Warriors case study), the DQN's validation ladder
+                     team-specific rates (Warriors case study, all 30 teams), the DQN's validation ladder
 src/clutch/audit.py  label audit
 src/clutch/update.py this season's games, rosters and injuries for the dashboard
-app/                 Streamlit dashboard: by lineup and league averages (reads only app/data/), Dockerfile
+app/                 Streamlit dashboard: by lineup and by team (reads only app/data/), Dockerfile
 sql/                 schema, staging views, marts
 results/             reports and figures (RESULTS.md is the summary)
 infra/               Azure Bicep (data platform, dashboard hosting, Azure ML), training and sweep jobs, setup guide

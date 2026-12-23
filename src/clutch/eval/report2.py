@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import pickle
 
 import numpy as np
@@ -12,6 +13,8 @@ from clutch.eval import style
 from clutch.eval.compare import GAMES
 from clutch.eval.compare2 import M_KEEP, OUT, POLICIES, SENS, T_KEEP, gains
 from clutch.sim.matchup import IX
+from clutch.sim.model import M as V1_M
+from clutch.sim.model import Params, Solver
 from clutch.sim.model2 import DEF2, OFF2
 
 RESULTS = config.REPO_ROOT / "results"
@@ -125,7 +128,7 @@ def plot_gains(g: pd.DataFrame, path) -> None:
 def plot_foul_up3(d: dict, path) -> None:
     plt = _plt()
     fig, axes = plt.subplots(1, 3, figsize=(11, 3.6), sharey=True, layout="constrained")
-    for ax, t in zip(axes, (5, 10, 20), strict=True):
+    for ax, t in zip(axes, (5, 10, 24), strict=True):
         f = foul_by_shooter(d, t)
         for (who, x), c in zip(f.groupby("who", sort=False), style.SERIES, strict=False):
             ax.scatter(x.ft, x.gain, s=9, color=c, alpha=0.45, lw=0, label=f"foul {who}")
@@ -165,21 +168,45 @@ def steps_table(v: pd.DataFrame, rate: float, reps: int = 4000) -> list[str]:
     return rows
 
 
-def foul_table(d: dict) -> list[str]:
-    """Fouling when up 3 against defending, by who is fouled."""
-    bins = [0, 55, 65, 75, 85, 100]
-    names = ["under 55%", "55 to 65%", "65 to 75%", "75 to 85%", "85% and up"]
-    rows = ["| Free-throw % of the player fouled | " + " | ".join(f"{t} s left" for t in (5, 10, 20)) + " |",
-            "|---|---|---|---|"]
-    got = {t: foul_by_shooter(d, t) for t in (5, 10, 20)}
-    for i, n in enumerate(names):
-        cell = []
-        for f in got.values():
-            g = f.gain[(f.ft >= bins[i]) & (f.ft < bins[i + 1])]
-            cell.append(f"{g.mean():+.1f} pp" if len(g) >= 10 else "")
-        if any(cell):
-            rows.append(f"| {n} | " + " | ".join(cell) + " |")
+def foul_edge(d: dict, t: int, m: int = 3) -> np.ndarray:
+    """Win probability of the better foul minus defending, per lineup pair, in points."""
+    return edge(d, t, m, False, (1, 2), (0,))
+
+
+def foul_when(d: dict) -> list[str]:
+    """Up 3 on defense, second by second: how many lineup pairs should foul."""
+    rows = ["| Seconds left | Lineup pairs that should foul | Average edge (lowest to highest) |",
+            "|---|---|---|"]
+    for t in (5, 10, 15, 20, 24, 30, 36):
+        e = foul_edge(d, t)
+        span = f"{e.min():+.2f} to {e.max():+.2f}"
+        rows.append(f"| {t} | {(e > 0).sum()} of {len(e)} | {e.mean():+.2f} pp ({span}) |")
     return rows
+
+
+def foul_whom(d: dict, t: int = 24) -> list[str]:
+    """The same decision at 24 seconds, by their weakest free-throw shooter."""
+    e, ft = foul_edge(d, t), 100 * d["b"][:, IX["ft_worst"]]
+    rows = ["| Their weakest free-throw shooter | Lineup pairs | Should foul | Average edge |",
+            "|---|---|---|---|"]
+    for lo, hi, name in ((0, 55, "under 55%"), (55, 60, "55 to 60%"), (60, 65, "60 to 65%"),
+                         (65, 70, "65 to 70%"), (70, 101, "70% and up")):
+        x = e[(ft >= lo) & (ft < hi)]
+        rows.append(f"| {name} | {len(x)} | {100 * (x > 0).mean():.0f}% | {x.mean():+.2f} pp |")
+    return rows
+
+
+def phase1_in_v1(d: dict) -> tuple[float, float, float]:
+    """The Phase 1 policy's gain in its own simulator, on the same games: wins per 82 games, and the gain in
+    points of win probability that v2 takes away when behind and when ahead."""
+    prm = Params.from_dict(json.loads((config.PROCESSED_DIR / "sim_params_full.json").read_text()))
+    coach, best = Solver(prm, "coach", "coach").solve().V, Solver(prm).solve().V
+    t, m, fs, fo = (d["games"][c].to_numpy().astype(int) for c in ("t", "margin_start", "fs", "fo"))
+    at = lambda V: np.stack([V[t, V1_M + m, 0, fs, fo], V[t, V1_M - m, 1, fo, fs]], 1).ravel()   # noqa: E731
+    gain, v = at(best) - at(coach), d["values"]
+    lost = 100 * (gain - (v.phase1 - v.coaches).to_numpy())
+    behind, ahead = ((v.m < 0).to_numpy(), (v.m > 0).to_numpy())
+    return d["rate"] * GAMES * gain.mean(), lost[behind].mean(), lost[ahead].mean()
 
 
 def write() -> None:
@@ -201,7 +228,8 @@ def write() -> None:
     person = ["| Situation | How often the first option is better | "
               "Its edge: median (5th to 95th percentile of lineups) |", "|---|---|---|"]
     for r in personnel_table(d).itertuples():
-        person.append(f"| {r.situation} | {100 * r.share:.0f}% | {r.median:+.1f} pp ({r.p5:+.1f} to "
+        share = "over 99%" if 0.995 <= r.share < 1 else f"{100 * r.share:.0f}%"
+        person.append(f"| {r.situation} | {share} | {r.median:+.1f} pp ({r.p5:+.1f} to "
                       f"{r.p95:+.1f}) |")
     z = zone_table(s)
     xs = sorted(z.x.unique())
@@ -211,33 +239,121 @@ def write() -> None:
     for k, r in z.groupby("situation", sort=False):
         zone.append(f"| {k} | " + " | ".join(f"{e:+.1f}" for e in r.sort_values("x").edge) + " |")
     slow = 100 * (s["slow"][:, 1:] - s["slow"][:, :1]).mean(0)
+    x = d["decisions"]
+    rim = x[(x.policy == "blind") & x.offense].pick == OFF2.index("rim")
+    k = d["rate"] * GAMES
+    v = d["values"].drop(columns="game").mean()
+    v1_wins, behind, ahead = phase1_in_v1(d)
     text = TEMPLATE.format(
+        phase1=k * (v.phase1 - v.coaches), v1_wins=v1_wins, behind=behind, ahead=ahead,
+        menu=k * (v.blind - v.phase1), lineups=k * (v.exact - v.blind), rim=100 * rim.mean(),
+        dqn_share=100 * (v.dqn - v.coaches) / (v.exact - v.coaches), dqn_text=DQN_TEXT.format(
+            gain=k * (v.dqn - v.phase1), short=k * (v.exact - v.dqn), blind=k * (v.dqn - v.blind)),
+        foul_when="\n".join(foul_when(d)), foul_whom="\n".join(foul_whom(d)), zone_n=len(s["zone"]),
+        ours=np.corrcoef(d["a"][:, IX["ft_fouled"]], foul_edge(d, 24))[0, 1],
+        theirs=np.corrcoef(d["b"][:, IX["ft_worst"]], foul_edge(d, 24))[0, 1],
+        up2=100 * personnel_table(d).set_index("situation").share["Up 2, defending, 10 s: foul or defend"],
         n=n, decisions=f"{int(t.decisions['dqn']):,}", policy="\n".join(policy),
         steps="\n".join(steps_table(d["values"], d["rate"])), loss="\n".join(loss),
-        foul="\n".join(foul_table(d)), person="\n".join(person), zone="\n".join(zone),
+        person="\n".join(person), zone="\n".join(zone),
         fast=slow[0], slow=slow[1], n_sens=len(s["slow"]) // 2)
     (RESULTS / "EVALUATION_V2.md").write_text(text, encoding="utf-8", newline="\n")
     print(f"wrote {RESULTS / 'EVALUATION_V2.md'}")
 
 
-TEMPLATE = """# Phase 2 evaluation (week 7)
+DQN_TEXT = ("It is worth {gain:+.2f} wins per season over the Phase 1 policy and {short:.2f} less than the "
+            "exact optimum. Against the best policy that ignores the lineups, the difference is "
+            "{blind:+.2f}.")
+TEMPLATE = """# Phase 2 evaluation: what player-level detail adds (week 7)
 
-DRAFT
+**Giving the agent more choices is worth {menu:.2f} wins per team per season on top of Phase 1. Knowing \
+which ten players are on the floor adds {lineups:.2f}.** The end of a game is decided mostly by the clock \
+and the score.
 
-{n} {decisions}
+{n} regular-season games that were within 6 at 2:00 (all ten seasons, sampled at random) are replayed from \
+both teams' side with their real lineups in simulator v2. One team switches policy; the other keeps \
+playing like real coaches. Every policy is evaluated exactly, by backward induction, so there is no \
+simulation noise. The intervals resample games. They do not cover errors in the simulator, so read every \
+gain as an upper bound.
+
+## 1. How much do player-level details add?
+
 {policy}
+
+![gains by policy](figures/phase2_gains.png)
 
 {steps}
 
+- **Phase 1 overstated its own gain.** On these same games its policy is worth {v1_wins:.2f} wins in the \
+Phase 1 simulator and {phase1:.2f} here. Most of the drop comes when the team is behind ({behind:.1f} points \
+of win probability, against {ahead:.1f} when ahead). The likely reason: there, a team that wanted a 2 or a 3 \
+got it at the normal pace, and here it has to spend time finding it.
+- **The richer menu** is where Phase 2 pays off. Instead of "a 2", the agent can ask for a shot at the \
+rim, and does on {rim:.0f}% of its possessions. It can also call timeout, and choose whom to foul.
+- **The lineups** change little. The ratings of players who finish games are closer together than their \
+raw percentages suggest, the actions already say "the star" and "their weakest free-throw shooter", and \
+the best action usually leads by more than any lineup moves it. The validation says the same thing: real \
+lineups improve the simulator's held-out Brier score by an amount that cannot be told apart from zero \
+([VALIDATION_V2.md](VALIDATION_V2.md)).
+- **The DQN** gets {dqn_share:.0f}% of the possible gain over coaches. {dqn_text}
+
+## 2. How often does the lineup change the decision?
+
+{decisions} real decisions from these games, each scored with its own ten players. A choice counts as \
+wrong when it gives up more than 0.25 points of win probability.
+
 {loss}
 
-{foul}
+## 3. "Foul up 3? It depends on who you'd send to the line"
+
+With 15 seconds or less, no. With about 24 seconds left, yes.
+
+{foul_when}
+
+Late, there is no time for both trips to the line and an answer, so fouling wins with every real lineup. \
+Around the length of one shot clock it is close to a coin flip, and then the players decide it:
+
+{foul_whom}
+
+Our own free throws matter even more, because the other team fouls us back: the edge at 24 seconds \
+correlates {ours:+.2f} with the free-throw percentage of the players we would have fouled, and \
+{theirs:+.2f} with their weakest shooter's. The stakes there are small, though, mostly under one point of \
+win probability.
+
+![foul up 3](figures/foul_up3_by_shooter.png)
+
+Up 2 with 10 seconds left it also depends on the players: fouling is better for {up2:.0f}% of lineup \
+pairs.
+
+## 4. Other decisions by lineup
+
+One timeout each, no fouls to give.
 
 {person}
 
+## 5. If the opponent plays zone
+
+Public data does not say when a team plays zone, so this is a scenario, not a measurement (option 3 in \
+[PLAN.md](../PLAN.md) §7.5). A zone of strength 20% means 20% more good looks at 3s, 20% fewer at 2s, and \
+20% less of the rim among those 2s. The table shows how much better a 3 is than a 2, averaged over \
+{zone_n} lineup pairs:
+
 {zone}
 
-{fast:.2f} {slow:.2f} {n_sens}
+Down 2 is where it matters: the best shot changes from a 2 to a 3 somewhere between 10% and 20%. Down 3 or \
+down 1, no zone in this range changes the answer.
+
+## Caveats
+
+- **Finding the shot you want.** The agent's gain depends on how fast a team that hunts for one shot gets \
+it. That rate comes from teams that had to have a 2 or a 3. If hunting were no faster than normal offense, \
+the best policy would gain {slow:.1f} points of win probability over coaches instead of {fast:.1f} \
+({n_sens} games).
+- **Selection bias.** Shots at the rim were taken when the rim was open. The model charges time for \
+finding one, but a defense that expects it would give up fewer.
+- **The opponent** follows the average coach whatever the lineups, and does not adapt.
+- **Not modeled:** who guards whom, play calls and fatigue. Those are the places where lineups could \
+matter more than they do here.
 """
 
 

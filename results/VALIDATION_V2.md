@@ -2,7 +2,7 @@
 
 **Result: PASS**
 
-Same test as v1 (results/VALIDATION.md): the first possession inside the last 2:00 of the 4th quarter with the score within 6, both teams following the empirical coach policy, predicted win probability against who won. v2 plays each game with the ten players actually on the floor. 432 held-out games (2025-26; 0.502 won by the team with the ball) and a random 800 of the games it was fit on. Lineups were recovered for 100% of held-out games; the rest use league-average players.
+Same test as v1 (results/VALIDATION.md): the first possession inside the last 2:00 of the 4th quarter with the score within 6, both teams following the empirical coach policy, predicted win probability against who won. v2 plays each game with the ten players actually on the floor. 432 held-out games (2025-26; 0.502 won by the team with the ball) and a random 800 of the games it was fit on. Lineups were recovered for 99.8% of held-out games; the rest use league-average players.
 
 | Prediction | Mean | Off by | Brier, held out | Log loss, held out | Brier, fit games |
 |---|---|---|---|---|---|

@@ -1,10 +1,12 @@
-# Phase 1 results
+# Results
 
 What should a team do in the last two minutes of a close NBA game, and how far are real coaches from it? This page summarizes the answer from ten seasons of play-by-play (2016-17 to 2025-26). The detailed reports are linked from each section.
 
 ## In one paragraph
 
 A possession-level simulator of the last 2:00 (margin within 6) was fit to 12,597 games and passed a calibration gate on a held-out season. Solved exactly, its optimal policy wins 54.3% of games that are close at 2:00 against an opponent who plays like real coaches, about **1.2 extra wins per team per 82 games** (95% CI 1.17 to 1.31). Scoring every real clutch decision against it gives a consistent 1.1 wins. The largest leaks are not fouling when up 3 in the last 12 seconds, shooting 3s when down 1 late, and holding for the last shot when tied. All of this is measured inside the simulator, so it is an upper bound.
+
+Phase 2 put the ten real players into a more detailed simulator. There the Phase 1 policy is worth 0.8 wins and the best policy 1.3, but almost none of the difference comes from knowing who is on the floor (section 6). Sections 1 to 5 are Phase 1.
 
 ## 1. The simulator passes its validation gate
 
@@ -71,14 +73,37 @@ With 2023-24 to 2025-26 rates (all minutes, shrunk toward the league), the Warri
 
 ![Warriors policy shift](figures/gsw_policy_shift.png)
 
+## 6. Phase 2: does it matter who is on the floor?
+
+Phase 2 adds the ten real players, shot locations, timeouts and a choice of whom to foul, and a Deep Q-Network that takes both lineups. Details: [OUTCOME_MODELS.md](OUTCOME_MODELS.md), [VALIDATION_V2.md](VALIDATION_V2.md), [DQN.md](DQN.md), [EVALUATION_V2.md](EVALUATION_V2.md).
+
+| Policy | Win % in games close at 2:00 | Wins per team per 82 games, vs real coaches |
+|---|---|---|
+| Real coaches | 50.0% | reference |
+| Phase 1 policy (tabular, v1 simulator) | 52.7% | +0.77 (0.74 to 0.81) |
+| Also calls its own timeouts | 53.2% | +0.92 (0.89 to 0.96) |
+| Also picks the spot, the star, and whom to foul | 54.4% | +1.25 (1.20 to 1.30) |
+| DQN (sees both lineups) | 54.0% | +1.16 (1.11 to 1.22) |
+| Exact optimum for each pair of lineups | 54.4% | +1.27 (1.21 to 1.32) |
+
+**More choices help; knowing the lineups barely does.** The richer menu is worth 0.48 wins per team per season on top of the Phase 1 policy. In this simulator the Phase 1 policy itself is worth 0.77, not the 1.2 of section 4: a team now has to spend time finding the shot it asks for, which is the likely reason. Reacting to the ten players on the floor adds 0.02. The DQN ends 0.09 below the best policy that ignores the lineups.
+
+**Foul up 3? Late, always; with a shot clock left, it depends on who goes to the line.** With 15 seconds or less, fouling beat defending for all 600 real lineup pairs tested. With 24 seconds left it did for 253, from 76% of them when the opponent's weakest free-throw shooter is under 55% down to 16% when that player makes 70% or more.
+
+![foul up 3](figures/foul_up3_by_shooter.png)
+
+**The DQN passes three of four checks.** It matches the exact solution with average players, fouls the weakest free-throw shooter, and is less accurate on the unusual lineups it flags. It does not react enough to who takes a 3 when down 3.
+
+**Against a zone, shoot the 3 when down 2.** This is a scenario, since public data does not label zone defense: the best shot changes from a 2 to a 3 once the defense gives up roughly 10 to 20% more looks from three.
+
 ## Caveats
 
 - **Inside the simulator.** The policy is optimal for the model. The bootstrap intervals cover sampling noise, not model error, so they are narrower than the real uncertainty.
 - **Selection bias.** Make rates come from the shots teams chose to take, which flatters quick shots and 3s where the model recommends them; held possessions end in contested late shots.
 - **Shrinkage** makes team-specific policies conservative.
-- **Not modeled:** shooter, matchup, play call, timeouts and court position (a last-second heave is a 3 by necessity).
+- **Not modeled:** Phase 1 leaves out the shooter, the matchup, play calls, timeouts and court position (a last-second heave is a 3 by necessity). Phase 2 adds shooters, shot locations and timeouts, but not who guards whom, play calls or fatigue.
 - **Labels** come from a play-by-play labeler, hand-audited at 97-100% precision by class on 135 possessions.
 
 ## Reproduce
 
-See the Quickstart in the [README](../README.md). After the data load, `python -m clutch.sim.params`, `python -m clutch.eval.validate`, `python -m clutch.eval.policy`, `python -m clutch.agents` and `python -m clutch.eval.compare` regenerate every number and figure on this page.
+See the Quickstart in the [README](../README.md). After the data load, `python -m clutch.sim.params`, `python -m clutch.eval.validate`, `python -m clutch.eval.policy`, `python -m clutch.agents` and `python -m clutch.eval.compare` regenerate every number and figure in sections 1 to 5. The Phase 2 commands in the same Quickstart regenerate section 6.

@@ -1,5 +1,6 @@
-"""Data access for the dashboard. Reads the tables `python -m clutch.eval.compare` writes to
-app/data/; needs no database and no project package, so the container stays small."""
+"""Data access for the dashboard. Reads the tables `python -m clutch.eval.compare` (league) and
+`python -m clutch.eval.teams` (every team) write to app/data/; needs no database and no project package, so
+the container stays small."""
 
 from __future__ import annotations
 
@@ -45,6 +46,22 @@ def load_tables(key: str, data_dir: Path = DATA) -> dict[str, np.ndarray]:
 
 def load_meta(data_dir: Path = DATA) -> dict:
     return json.loads((data_dir / "meta.json").read_text(encoding="utf-8"))
+
+
+def load_teams(data_dir: Path = DATA) -> dict:
+    return json.loads((data_dir / "teams.json").read_text(encoding="utf-8"))
+
+
+def team_groups(teams: dict[str, dict]) -> dict[str, list[str]]:
+    """Menu of conferences, then their divisions, each with its teams in alphabetical order."""
+    keys = sorted(teams, key=lambda k: teams[k]["name"])
+    pick = lambda field, v: [k for k in keys if teams[k][field] == v]                      # noqa: E731
+    out = {"All teams": keys}
+    for c in sorted({x["conference"] for x in teams.values()}):
+        out[f"{c}ern Conference"] = pick("conference", c)
+    for d in sorted({(x["conference"], x["division"]) for x in teams.values()}):
+        out[f"{d[1]} Division"] = pick("division", d[1])
+    return out
 
 
 def load_decisions(data_dir: Path = DATA) -> pd.DataFrame:

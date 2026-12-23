@@ -69,6 +69,46 @@ def test_the_page_says_how_fresh_the_data_is():
     assert ("games through" in text) if info["rosters"] else (info["season"] in text)
 
 
-def test_league_page_runs():
+def test_team_page_starts_with_the_league_average():
     a = page("league.py")
     assert not a.exception and a.metric[0].label == "Best action"
+    assert a.selectbox(key="team_All teams").value == "league" and "League average" in a.caption[0].value
+
+
+def test_every_team_is_in_one_division_and_one_conference():
+    import core
+    teams = core.load_teams()["teams"]
+    groups = core.team_groups(teams)
+    assert len(teams) == 30 and sorted(groups["All teams"]) == sorted(teams)
+    for kind, count, size in (("Conference", 2, 15), ("Division", 6, 5)):
+        g = [v for k, v in groups.items() if k.endswith(kind)]
+        assert [len(v) for v in g] == [size] * count and sorted(sum(g, [])) == sorted(teams)
+
+
+@pytest.mark.parametrize("group", ["Eastern Conference", "Western Conference"])
+def test_every_team_has_its_own_page(group):
+    import core
+    teams = core.load_teams()["teams"]
+    a = page("league.py")
+    a.selectbox(key="group").set_value(group).run()
+    keys = core.team_groups(teams)[group]
+    menu = a.selectbox(key=f"team_{group}")
+    assert menu.options == ["League average", *(teams[k]["name"] for k in keys)]
+    seen = set()
+    for k in keys:
+        a.selectbox(key=f"team_{group}").set_value(k).run()
+        assert not a.exception and teams[k]["name"] in a.caption[0].value
+        assert teams[k]["short"] in a.caption[1].value                 # its own rates
+        seen.add((a.caption[1].value, a.metric[1].value))
+    assert len(seen) == 15
+
+
+def test_another_division_lists_only_its_teams():
+    a = page("league.py")
+    a.selectbox(key="group").set_value("Pacific Division").run()
+    a.selectbox(key="team_Pacific Division").set_value("gsw").run()
+    assert "Golden State Warriors" in a.caption[0].value
+    a.selectbox(key="group").set_value("Atlantic Division").run()
+    assert not a.exception and "League average" in a.caption[0].value
+    assert [x.split()[-1] for x in a.selectbox(key="team_Atlantic Division").options] == [
+        "average", "Celtics", "Nets", "Knicks", "76ers", "Raptors"]

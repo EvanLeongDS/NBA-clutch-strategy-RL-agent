@@ -334,8 +334,8 @@ State in the README which option you chose and why.
 | 3 | Evaluation, Warriors case study, dashboard on Container Apps, README/RESULTS | Dashboard live on Azure; CI green | Evaluation, case study, dashboard and RESULTS done; tests green locally. Azure deployment ready to run (infra/README.md), not yet live |
 | 4 | Feature engineering (shot charts, rotations, player rates), learned outcome models | Outcome models beat league-average baselines on held-out log loss | Done: 7 of 7 models beat the league average on 2025-26, 5 of them clearly (results/OUTCOME_MODELS.md) |
 | 5 | Simulator v2 + validation, Gymnasium env | Passes the same validation gate as v1 | Done: passes on 2025-26 (−1.4 pp) and matches v1 with average players (results/VALIDATION_V2.md) |
-| 6 | DQN + Azure ML training/sweeps | Passes the validation ladder (§7.7) | |
-| 7 | Phase 2 results, dashboard v2, write-up | Results page updated | |
+| 6 | DQN + Azure ML training/sweeps | Passes the validation ladder (§7.7) | Partly: 3 of 4 checks pass with three seeds. Fails "down 3, a better shooter takes more 3s" (results/DQN.md). Trained locally; Azure ML jobs written and checked offline (infra/aml/), not run |
+| 7 | Phase 2 results, dashboard v2, write-up | Results page updated | Done: results/EVALUATION_V2.md, RESULTS.md section 6, dashboard pages by lineup and by team. Not deployed to Azure |
 
 **Schedule risk:** possession parsing (§1.3) is where projects like this slip. If week 1 runs over, cut dbt, timeouts and minimax, not validation.
 
