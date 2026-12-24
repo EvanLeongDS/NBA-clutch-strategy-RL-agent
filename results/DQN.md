@@ -9,7 +9,7 @@ One network that takes the game situation and both lineups, and returns the win 
 | Step | Result |
 |---|---|
 | 1. With league-average players it agrees with the exact solution in ≥ 95% of states, error < 1 pp | ✅ 97.9% to 98.1%, error 0.32 to 0.36 pp |
-| 2a. Up 3 late, it fouls their worst free-throw shooter in particular | ❌ in 0% to 0% of those states (exact answer: 23% to 23%); when it fouls, it is always him |
+| 2a. Up 3 late, it fouls their worst free-throw shooter in particular | ❌ waits for him in 0% of those states (exact answer: 23%); with 9 seconds or less it fouls in 73% to 88% of the states where the exact answer does |
 | 2b. Down 3, a better 3-point shooter makes it value the 3 more | ❌ by -0.01 to +0.27 pp; the exact answer moves by +0.73 pp |
 | 3. Unusual lineups are flagged, and it is less accurate on them | ✅ |
 
@@ -42,7 +42,7 @@ Seed 0 is the one in the dashboard, chosen before any results.
 | with Oso Ighodaro (53% FT) | 0% / 23% | 75% / 77% | +0.2 pp |
 | with the same player at 45% FT | 0% / 23% | 75% / 78% | +0.2 pp |
 
-Whenever the network fouls up 3, it fouls their worst free-throw shooter. Where it falls short is how often it fouls: from 14 to 20 seconds it defends in some states where the exact answer fouls. These are close calls, worth about 0.2 points of win probability each (the foul has to come before the offense shoots, and with that much time it often does not). Against the typical five they cost seed 0 0.06 points per state from 3 to 24 seconds, and seeds 1 and 2 0.03. With 3 to 13 seconds left it fouls in every state, as it should.
+Up 3, the exact answer fouls at once with a few seconds left and, with a little more time, waits for their worst free-throw shooter: the defense gives the offense up to 8 seconds to get him the ball, then fouls whoever has it. The network never waits for him; when it fouls, it fouls whoever has the ball. Against the typical five its choices up 3 cost 0.08 points of win probability per state from 3 to 24 seconds for seed 0, and 0.06 and 0.07 for seeds 1 and 2. The costliest single state loses 1.4 points, with 9 seconds left, and most of the cost comes when the offense has no timeouts left. The training game agrees with the exact solver in these states ([tests/test_sim2.py](../tests/test_sim2.py)), so the gap is the network's.
 
 **Our shooter, down 3.** 5 to 60 seconds left. The first two changes touch only the star's 3-point percentages; the last two swap in a real player with all his other skills.
 
@@ -54,7 +54,7 @@ Whenever the network fouls up 3, it fouls their worst free-throw shooter. Where 
 | star is Jamal Murray (39% above the break) | +2.03 | +1.91 | +2.00 | +2.46 | 100% | 99% | 90% | 100% |
 | star is Alperen Sengun (31% above the break) | +1.61 | +2.00 | +2.08 | +2.35 | 100% | 100% | 98% | 100% |
 
-**This is the network's weak spot.** It knows how good a 3 is in general, but hardly reacts to who takes it. The likely reason is noise: it learns from wins and losses, and a star who shoots 5 points better is worth less than one point of win probability here, which takes a huge number of games to notice. When we are down 3, read the dashboard's 3-or-2 advice as the answer for that score and clock, not as a judgment of the shooter.
+**This is the network's other weak spot.** It knows how good a 3 is in general, but hardly reacts to who takes it. The likely reason is noise: it learns from wins and losses, and a star who shoots 5 points better is worth less than one point of win probability here, which takes a huge number of games to notice. When we are down 3, read the dashboard's 3-or-2 advice as the answer for that score and clock, not as a judgment of the shooter.
 
 One fix was tried. The first version was given the margin and the clock as separate inputs and blurred neighboring situations together, so the first layer now also sees every clock input separately for each margin and side of the ball. Down 3 in the last minute, when 3 or 2 matters by more than half a point, the network went from right 75% of the time to 84% (mean of three seeds, on the matchups used to choose settings). It did not make the network notice the shooter, and it left the overall loss about the same (0.033 points per decision before, 0.032 after). Those runs used the earlier version of the simulator (before the fixes of December 2026: the chase, rebound time, the foul against the shot) and were not repeated.
 

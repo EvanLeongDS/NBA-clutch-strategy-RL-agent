@@ -8,7 +8,7 @@ What should a team do in the last two minutes of a close NBA game, and how far a
 
 A possession-level simulator of the last 2:00 (margin within 6) was fit to 12,597 games and passed a calibration gate on a held-out season. Solved exactly, its optimal policy wins 52.3% of games that are close at 2:00 against an opponent who plays like real coaches, about **0.7 extra wins per team per 82 games** (95% CI 0.63 to 0.78). Scoring every real clutch decision against it gives the same 0.67 wins. The largest leaks are shooting 3s when down 1 late, not fouling when up 3 in the last 10 seconds, and holding for the last shot when tied. All of this is measured inside the simulator, so it is an upper bound.
 
-Phase 2 put the ten real players into a more detailed simulator. There the Phase 1 policy is worth 0.8 wins and the best policy 1.3, but almost none of the difference comes from knowing who is on the floor (section 6). Sections 1 to 5 are Phase 1.
+Phase 2 put the ten real players into a more detailed simulator. There the Phase 1 policy is worth 0.3 wins and the best policy 1.0, but almost none of the difference comes from knowing who is on the floor (section 6). Sections 1 to 5 are Phase 1.
 
 ## 1. The simulator passes its validation gate
 
@@ -85,21 +85,22 @@ Phase 2 adds the ten real players, shot locations, timeouts and a choice of whom
 | Policy | Win % in games close at 2:00 | Wins per team per 82 games, vs real coaches |
 |---|---|---|
 | Real coaches | 50.0% | reference |
-| Phase 1 policy (tabular, v1 simulator) | 52.7% | +0.77 (0.74 to 0.81) |
-| Also calls its own timeouts | 53.2% | +0.92 (0.89 to 0.96) |
-| Also picks the spot, the star, and whom to foul | 54.4% | +1.25 (1.20 to 1.30) |
-| DQN (sees both lineups) | 54.0% | +1.16 (1.11 to 1.22) |
-| Exact optimum for each pair of lineups | 54.4% | +1.27 (1.21 to 1.32) |
+| Phase 1 policy (tabular, v1 simulator) | 51.0% | +0.29 (0.28 to 0.31) |
+| Same five choices, re-solved in v2 | 51.4% | +0.40 (0.38 to 0.42) |
+| Also calls its own timeouts | 51.8% | +0.53 (0.50 to 0.55) |
+| Also picks the spot, the star, and whom to foul | 53.4% | +0.98 (0.95 to 1.02) |
+| DQN (sees both lineups) | 53.1% | +0.89 (0.86 to 0.93) |
+| Exact optimum for each pair of lineups | 53.5% | +1.01 (0.97 to 1.04) |
 
-**More choices help; knowing the lineups barely does.** The richer menu is worth 0.48 wins per team per season on top of the Phase 1 policy. In this simulator the Phase 1 policy itself is worth 0.77, not the 1.2 of section 4: a team now has to spend time finding the shot it asks for, which is the likely reason. Reacting to the ten players on the floor adds 0.02. The DQN ends 0.09 below the best policy that ignores the lineups.
+**More choices help; knowing the lineups barely does.** The richer menu is worth 0.69 wins per team per season on top of the Phase 1 policy. In this simulator the Phase 1 policy itself is worth 0.29, against 0.66 in its own simulator on the same games: the two fit the real games equally well but value the shot differently (league make rates against shot locations), and real games are too few to say which is right, so either one's gains could be off by about a factor of two. Reacting to the ten players on the floor adds 0.03. The DQN gets 89% of the possible gain and ends 0.09 below the best policy that ignores the lineups.
 
-**Foul up 3? Late, always; with a shot clock left, it depends on who goes to the line.** With 15 seconds or less, fouling beat defending for all 600 real lineup pairs tested. With 24 seconds left it did for 253, from 76% of them when the opponent's weakest free-throw shooter is under 55% down to 16% when that player makes 70% or more.
+**Foul up 3? Late, always; around 10 seconds, it depends on who goes to the line; from 15 seconds, never.** With 8 seconds or less, fouling beat defending for all 600 real lineup pairs tested. With 10 seconds left it did for 509: all of them when the opponent's weakest free-throw shooter makes under 65%, and 65% of them when that player makes 70% or more. From 15 seconds on it did for none.
 
 ![foul up 3](figures/foul_up3_by_shooter.png)
 
-**The DQN passes two of four checks fully and two in part.** It matches the exact solution with average players, and is less accurate on the unusual lineups it flags. When it fouls up 3 it always fouls the weakest free-throw shooter, but with 14 to 20 seconds left it sometimes defends where a foul is better by about 0.2 points. Down 3, it values the 3 more when the shooter is better, but too little (0.01 to 0.45 points, against 0.74 for the exact answer).
+**The DQN passes two of its four checks.** It matches the exact solution with average players, and is less accurate on the unusual lineups it flags. Up 3, it never waits to foul their weakest free-throw shooter, which the exact answer does in 23% of the states with 24 seconds or less; that costs 0.06 to 0.08 points per state, and up to 1.4 points with about 9 seconds left when the offense has no timeouts. Down 3, it hardly reacts to who takes the 3 (−0.01 to +0.27 points, against +0.73 for the exact answer).
 
-**Against a zone, shoot the 3 when down 2.** This is a scenario, since public data does not label zone defense: the best shot changes from a 2 to a 3 once the defense gives up roughly 10 to 20% more looks from three.
+**A zone makes the 3 better, but changes no answer tested here.** This is a scenario, since public data does not label zone defense. Down 2 and down 3 the 3 is already the better shot against a normal defense, and down 1 the 2 stays better even against a zone that gives up 40% more looks from three.
 
 ## Caveats
 

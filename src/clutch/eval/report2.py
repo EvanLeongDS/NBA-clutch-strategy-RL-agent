@@ -81,6 +81,29 @@ def lineup_loss(d: dict) -> pd.DataFrame:
         cost_pp=("regret", lambda r: 100 * r.mean()))
 
 
+def zone_text(z: pd.DataFrame) -> str:
+    """Where a zone changes the best shot, from the table: the strength at which 3 over 2 changes sign."""
+    flips, still = [], []
+    for k, r in z.groupby("situation", sort=False):
+        e = r.sort_values("x")
+        x, edge = e.x.to_numpy(), e.edge.to_numpy()
+        cross = np.flatnonzero(np.sign(edge[1:]) != np.sign(edge[:-1]))
+        name = k.split(",")[0].lower() + f" with {k.split(', ')[-1].replace(' s', ' seconds')} left"
+        if len(cross):
+            i = cross[0]
+            turn = "a 2 to a 3" if edge[i] < 0 else "a 3 to a 2"
+            flips.append(f"{name}, the best shot changes from {turn} between {100 * x[i]:.0f}% and "
+                         f"{100 * x[i + 1]:.0f}%")
+        else:
+            still.append(f"{name} ({'a 3' if edge[0] > 0 else 'a 2'})")
+    out = ("; ".join(flips)[0].upper() + "; ".join(flips)[1:] + ". ") if flips else ""
+    if still:
+        where = "Elsewhere" if flips else "In every situation here"
+        out += f"{where}, no zone in this range changes the answer: " + ", ".join(still) + "."
+    step = z.groupby("situation").apply(lambda r: np.polyfit(r.x, r.edge, 1)[0] / 10, include_groups=False)
+    return out + f" Each 10% of zone moves the 3 by about {step.min():+.1f} to {step.max():+.1f} points."
+
+
 def zone_table(s: dict) -> pd.DataFrame:
     """How the choice of shot moves as the defense gives up more 3s and fewer looks inside."""
     rows = []
@@ -173,19 +196,63 @@ def foul_edge(d: dict, t: int, m: int = 3) -> np.ndarray:
     return edge(d, t, m, False, (1, 2), (0,))
 
 
+FOUL_T = (3, 5, 8, 10, 12, 15, 20, 24, 36)
+
+
 def foul_when(d: dict) -> list[str]:
     """Up 3 on defense, second by second: how many lineup pairs should foul."""
     rows = ["| Seconds left | Lineup pairs that should foul | Average edge (lowest to highest) |",
             "|---|---|---|"]
-    for t in (5, 10, 15, 20, 24, 30, 36):
+    for t in FOUL_T:
         e = foul_edge(d, t)
         span = f"{e.min():+.2f} to {e.max():+.2f}"
         rows.append(f"| {t} | {(e > 0).sum()} of {len(e)} | {e.mean():+.2f} pp ({span}) |")
     return rows
 
 
+def foul_split(d: dict) -> tuple[int | None, int | None, int | None]:
+    """Up 3: the most seconds left at which every lineup pair should foul, the time at which the pairs are
+    closest to evenly split (None if they never split), and the fewest seconds at which none should."""
+    share = {t: (foul_edge(d, t) > 0).mean() for t in FOUL_T}
+    every = max((t for t in FOUL_T if share[t] == 1), default=None)
+    split = [t for t in FOUL_T if 0 < share[t] < 1]
+    after = [t for t in FOUL_T if all(share[u] == 0 for u in FOUL_T if u >= t)]
+    none = min(after, default=None)
+    return every, min(split, key=lambda t: abs(share[t] - 0.5)) if split else None, none
+
+
+def foul_text(d: dict) -> str:
+    """Section 3 after its first table: when the players decide it, and how."""
+    every, split, none = foul_split(d)
+    late = ("Late, there is no time for both trips to the line and an answer, so fouling wins with every "
+            "real lineup" + (f" ({every} seconds or less)" if every else "") + ".")
+    if split is None:
+        return late + " Whether to foul never depends on the players here."
+    e = foul_edge(d, split)
+    ours = np.corrcoef(d["a"][:, IX["ft_fouled"]], e)[0, 1]
+    theirs = np.corrcoef(d["b"][:, IX["ft_worst"]], e)[0, 1]
+    when = f"With {split} seconds left it is a close call, and then the players decide it:"
+    return f"""{late}{f" From {none} seconds on, defending is better for every pair." if none else ""} {when}
+
+{chr(10).join(foul_whom(d, split))}
+
+Our own free throws matter too, because the other team fouls us back: the edge at {split} seconds \
+correlates {ours:+.2f} with the free-throw percentage of the players we would have fouled, and \
+{theirs:+.2f} with their weakest shooter's. The stakes there are small: the edge runs from \
+{e.min():+.2f} to {e.max():+.2f} points of win probability."""
+
+
+def foul_headline(d: dict) -> str:
+    every, split, none = foul_split(d)
+    parts = [f"with {every} seconds or less, every lineup pair should foul" if every else "",
+             f"around {split} seconds it depends on the players" if split else "",
+             f"from {none} seconds on, none should" if none else ""]
+    text = "; ".join(x for x in parts if x)
+    return text[0].upper() + text[1:] + "."
+
+
 def foul_whom(d: dict, t: int = 24) -> list[str]:
-    """The same decision at 24 seconds, by their weakest free-throw shooter."""
+    """The same decision at t seconds, by their weakest free-throw shooter."""
     e, ft = foul_edge(d, t), 100 * d["b"][:, IX["ft_worst"]]
     rows = ["| Their weakest free-throw shooter | Lineup pairs | Should foul | Average edge |",
             "|---|---|---|---|"]
@@ -249,9 +316,8 @@ def write() -> None:
         menu=k * (v.blind - v.phase1), lineups=k * (v.exact - v.blind), rim=100 * rim.mean(),
         dqn_share=100 * (v.dqn - v.coaches) / (v.exact - v.coaches), dqn_text=DQN_TEXT.format(
             gain=k * (v.dqn - v.phase1), short=k * (v.exact - v.dqn), blind=k * (v.dqn - v.blind)),
-        foul_when="\n".join(foul_when(d)), foul_whom="\n".join(foul_whom(d)), zone_n=len(s["zone"]),
-        ours=np.corrcoef(d["a"][:, IX["ft_fouled"]], foul_edge(d, 24))[0, 1],
-        theirs=np.corrcoef(d["b"][:, IX["ft_worst"]], foul_edge(d, 24))[0, 1],
+        foul_when="\n".join(foul_when(d)), foul_text=foul_text(d), foul_headline=foul_headline(d),
+        zone_n=len(s["zone"]), zone_text=zone_text(z),
         up2=100 * personnel_table(d).set_index("situation").share["Up 2, defending, 10 s: foul or defend"],
         n=n, decisions=f"{int(t.decisions['dqn']):,}", policy="\n".join(policy),
         steps="\n".join(steps_table(d["values"], d["rate"])), loss="\n".join(loss),
@@ -308,26 +374,17 @@ wrong when it gives up more than 0.25 points of win probability.
 
 {loss}
 
-## 3. "Foul up 3? It depends on who you'd send to the line"
+## 3. Foul up 3?
 
-With 15 seconds or less, no. With about 24 seconds left, yes.
+{foul_headline}
 
 {foul_when}
 
-Late, there is no time for both trips to the line and an answer, so fouling wins with every real lineup. \
-Around the length of one shot clock it is close to a coin flip, and then the players decide it:
-
-{foul_whom}
-
-Our own free throws matter even more, because the other team fouls us back: the edge at 24 seconds \
-correlates {ours:+.2f} with the free-throw percentage of the players we would have fouled, and \
-{theirs:+.2f} with their weakest shooter's. The stakes there are small, though, mostly under one point of \
-win probability.
+{foul_text}
 
 ![foul up 3](figures/foul_up3_by_shooter.png)
 
-Up 2 with 10 seconds left it also depends on the players: fouling is better for {up2:.0f}% of lineup \
-pairs.
+Up 2 with 10 seconds left, fouling is better for {up2:.0f}% of lineup pairs.
 
 ## 4. Other decisions by lineup
 
@@ -344,8 +401,7 @@ Public data does not say when a team plays zone, so this is a scenario, not a me
 
 {zone}
 
-Down 2 is where it matters: the best shot changes from a 2 to a 3 somewhere between 10% and 20%. Down 3 or \
-down 1, no zone in this range changes the answer.
+{zone_text}
 
 ## Caveats
 

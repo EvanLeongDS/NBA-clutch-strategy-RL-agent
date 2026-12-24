@@ -270,6 +270,19 @@ def today(games: list[live.Game]) -> None:
         hide_index=True)
 
 
+def weekday(d: date) -> str:
+    return f"{d:%A}, {d:%B} {d.day}"
+
+
+def no_games(data: dict) -> str:
+    """What to say on a day without games, when ESPN's scoreboard is empty or about the next day that has
+    some; "" when there are games today."""
+    when, day = live.slate(data), live.nba_today()
+    if when is not None and when > day:
+        return f"No NBA games today, {weekday(day)}. The next ones are on {weekday(when)}."
+    return "" if data.get("events") else f"No NBA games today, {weekday(day)}."
+
+
 def hot(games: list[live.Game]) -> list[live.Game]:
     """Games that Live now has advice for at this moment."""
     return [g for g in games if g.state == "in" and (g.clutch or g.overtime)]
@@ -372,7 +385,7 @@ def numbers(picked: str | None, follow: str) -> None:
     slot("info", soon)
     if picked is None:
         going = sum(g.state == "in" for g in games)
-        slot("info", "" if soon else
+        slot("info", "" if soon else no_games(data) or
              "No game is in the clutch right now"
              + (f", but {going} {'is' if going == 1 else 'are'} being played" if going else "")
              + ". This page checks by itself and opens the game as soon as one is: 2:00 or less left in the "
@@ -432,9 +445,10 @@ def scores() -> None:
     games = live.scoreboard(data)
     slot("info", getting_close(games))
     st.subheader("Today's scoreboard", anchor=False)
-    if not games:
-        st.info("No games today.")
+    if none := no_games(data):
+        st.info(none)
         return
+    st.caption(weekday(live.slate(data)))
     today(games)
     st.caption("When a game reaches the clutch (2:00 or less in the 4th quarter or overtime, with the score "
                "within 6), the page switches to Live now by itself.")

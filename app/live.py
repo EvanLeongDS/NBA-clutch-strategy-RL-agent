@@ -13,7 +13,8 @@ from __future__ import annotations
 import re
 import unicodedata
 from dataclasses import dataclass, field, replace
-from datetime import datetime
+from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import engine
 import numpy as np
@@ -24,6 +25,10 @@ FEED = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/"
 SECONDS, MARGIN = 120, 6
 TIMEOUT = 8                                         # seconds to wait for the feed
 ALIASES = {"la clippers": "los angeles clippers"}   # ESPN's name -> ours
+try:                                                # the NBA's schedule is in Eastern time
+    EASTERN = ZoneInfo("America/New_York")
+except ZoneInfoNotFoundError:                       # no time zone data: standard time all year
+    EASTERN = timezone(timedelta(hours=-5))
 
 # Fouls that count toward the team-foul limit (the same ones as clutch.parse.events)
 TEAM_FOULS = ("personal foul", "shooting foul", "loose ball foul", "take foul", "away from play",
@@ -92,6 +97,19 @@ class Game:
     def close(self) -> bool:
         """Late and close enough to become a clutch game soon."""
         return self.state == "in" and self.period >= 4 and self.clock <= 300 and abs(self.margin) <= 10
+
+
+def nba_today() -> date:
+    return datetime.now(EASTERN).date()
+
+
+def slate(data: dict) -> date | None:
+    """The day a scoreboard is about. Asked without a date, ESPN answers with today's games, or on a day
+    without any, with the next day that has some."""
+    if day := (data.get("day") or {}).get("date"):
+        return date.fromisoformat(day[:10])
+    starts = [datetime.fromisoformat(e["date"].replace("Z", "+00:00")) for e in data.get("events", [])]
+    return min(starts).astimezone(EASTERN).date() if starts else None
 
 
 def scoreboard(data: dict) -> list[Game]:

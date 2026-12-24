@@ -234,7 +234,8 @@ def _slow_job(job):
     a, b, (t, m, p, fs, fo, ts, to), _ = job
     prm = _W["p"]
     ix = (t, p, 0, m + M, fs, fo, ts, to)
-    slow = replace(prm, hunt=np.minimum(prm.hunt, np.repeat(prm.look[:, None], 2, 1)))
+    normal = prm.look[1]                    # [k, (2, 3, turnover), d]: a close team working for a good look
+    slow = replace(prm, hunt=np.minimum(prm.hunt, np.repeat(normal[:, None], 2, 1)))
     coach = Solver2(prm, a, b, "coach", "coach").solve(t).V[ix]
     return [float(coach), float(Solver2(prm, a, b).solve(t).V[ix]), float(Solver2(slow, a, b).solve(t).V[ix])]
 

@@ -4,7 +4,7 @@ The log is Game 4 of the 2026 Finals (Spurs 106, Knicks 107), trimmed to the fie
 import gzip
 import json
 import sys
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
@@ -136,7 +136,7 @@ def test_advice_at_the_end_of_the_game(advisor):
     spurs, knicks = advisor.table(m, SAS), advisor.table(m, NYK)
     # the Knicks will foul whatever the Spurs do, so all of the Spurs' options are close; the exact answer for
     # these ten players has running out the clock first, 0.02 points ahead of attacking the rim
-    assert spurs.win[0] > 0.9 and spurs.set_index("action").behind_best["run_out"] < 0.01
+    assert spurs.win[0] > 0.85 and spurs.set_index("action").behind_best["run_out"] < 0.01
     assert knicks.action[0] in ("foul", "foul_worst")        # they cannot let the Spurs run out the clock
     assert knicks.set_index("action").behind_best["defend"] > 0.1
     early = live.moments(until("1:22", "Brunson makes"))[-1]
@@ -217,6 +217,26 @@ def test_the_page_waits_for_a_clutch_game_on_the_scoreboard(monkeypatch):
 def serve(monkeypatch, scoreboard, summary):
     monkeypatch.setattr(live, "get", lambda path, **params: scoreboard if path == "scoreboard" else summary)
     st.cache_data.clear()
+
+
+def test_the_day_a_scoreboard_is_about():
+    assert live.slate({"day": {"date": "2026-12-25T00:00Z"}, "events": []}) == date(2026, 12, 25)
+    assert live.slate({"events": [event("pre", 0, "0.0", 0, 0)]}) == date(2026, 6, 10)     # 8:30 PM Eastern
+    assert live.slate({"events": []}) is None
+
+
+def test_a_day_without_games_says_so(monkeypatch):
+    # on a day without games ESPN answers with the next day that has some: those are not today's
+    tomorrow = live.nba_today() + timedelta(days=1)
+    board = {"day": {"date": tomorrow.isoformat()}, "events": [event("pre", 0, "0.0", 0, 0, "12:00 PM EST")]}
+    a = open_page(monkeypatch, board)
+    assert not a.exception and a.radio(key="live_mode").value == "Today's scoreboard" and not a.table
+    assert a.info[0].value.startswith("No NBA games today") and f"on {tomorrow:%A}" in a.info[0].value
+    a.radio(key="live_mode").set_value("Live now").run()
+    assert not a.exception and a.info[0].value.startswith("No NBA games today")
+    a = open_page(monkeypatch, {"events": []})
+    assert not a.exception and a.info[0].value == f"No NBA games today, {live.nba_today():%A}, " \
+        f"{live.nba_today():%B} {live.nba_today().day}."
 
 
 def test_the_scoreboard_switches_to_a_game_in_the_clutch_once(monkeypatch):

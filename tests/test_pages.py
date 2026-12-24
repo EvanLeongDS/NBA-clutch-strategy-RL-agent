@@ -23,14 +23,18 @@ def best_action(a: AppTest) -> str:
 def test_lineup_page_follows_the_choices():
     a = page("lineups.py")
     assert not a.exception
-    names = a.dataframe[1].value.player.tolist()
-    assert len(names) == 5
-    before = best_action(a)
-    # another opponent: other players, and someone else to foul
+    them = a.dataframe[1].value
+    assert len(them) == 5 and best_action(a).startswith("Best Action: ")
+    before = a.metric[0].value
+    # another opponent: other players, someone else to foul and other odds (the best action itself can stay
+    # the same: defending is often the answer whoever is on the floor)
     team = a.selectbox(key="Their_team")
     team.set_value(next(v for v in (1610612738, 1610612747) if v != team.value)).run()
     assert not a.exception
-    assert a.dataframe[1].value.player.tolist() != names and best_action(a) != before
+    after = a.dataframe[1].value
+    assert set(after.player).isdisjoint(them.player) and a.metric[0].value != before
+    weakest = after.player[after.role == "weakest FT"].item()
+    assert weakest != them.player[them.role == "weakest FT"].item()
     # our ball, down 3 at the end: a 3 or a timeout
     a.sidebar.radio[0].set_value("We have the ball")
     a.sidebar.slider[0].set_value(4)

@@ -333,7 +333,7 @@ def write(out: dict) -> None:
     worse, better = (next(x for k, x in three.items() if f"3s {w} by" in k) for w in ("worse", "better"))
     move = lambda n: better[n]["edge"] - worse[n]["edge"]                                  # noqa: E731
     avg = [out["grades"][n]["average"] for n in out["names"]]
-    span = lambda x, f: f"{f(min(x))} to {f(max(x))}"                                      # noqa: E731
+    span = lambda x, f: f(min(x)) if f(min(x)) == f(max(x)) else f"{f(min(x))} to {f(max(x))}"  # noqa: E731
     one = lambda x: f"{100 * x:.1f}%"                                                      # noqa: E731
     agree = span([x["within_tie"] for x in avg], one)
     error = span([x["error_pp"] for x in avg], "{:.2f}".format)
@@ -399,7 +399,7 @@ their worst free-throw shooter: the defense gives the offense up to 8 seconds to
 fouls whoever has it. The network {"never waits for him" if max(him_vals) == 0 else "rarely waits for him"}; \
 when it fouls, it fouls whoever has the ball. Against the typical five its choices up 3 cost \
 {cost[0]:.2f} points of win probability per state from 3 to 24 seconds for seed 0, and \
-{" and ".join(f"{c:.2f}" for c in cost[1:])} for {" and ".join(f"seed {i}" for i in range(1, len(cost)))}. \
+{" and ".join(f"{c:.2f}" for c in cost[1:])} for seeds {" and ".join(map(str, range(1, len(cost))))}. \
 The costliest single state loses {typical[worst]["up3_cost_max"]:.1f} points, with \
 {typical[worst]["up3_cost_t"]:.0f} seconds left\
 {tail}. \
@@ -411,11 +411,11 @@ percentages; the last two swap in a real player with all his other skills.
 
 {chr(10).join(t['three'])}
 
-**This is the network's weak spot.** It knows how good a 3 is in general, but hardly reacts to who takes \
-it. The likely reason is noise: it learns from wins and losses, and a star who shoots 5 points better is \
-worth less than one point of win probability here, which takes a huge number of games to notice. When we \
-are down 3, read the dashboard's 3-or-2 advice as the answer for that score and clock, not as a judgment \
-of the shooter.
+**This is the network's other weak spot.** It knows how good a 3 is in general, but hardly reacts to who \
+takes it. The likely reason is noise: it learns from wins and losses, and a star who shoots 5 points \
+better is worth less than one point of win probability here, which takes a huge number of games to notice. \
+When we are down 3, read the dashboard's 3-or-2 advice as the answer for that score and clock, not as a \
+judgment of the shooter.
 
 One fix was tried. The first version was given the margin and the clock as separate inputs and blurred \
 neighboring situations together, so the first layer now also sees every clock input separately for each \

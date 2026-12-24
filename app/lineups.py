@@ -94,8 +94,7 @@ best = table.iloc[0]
 typical = engine.action_table(net.values(s, net.average, net.average), "the star", "the weakest shooter")
 
 st.divider()
-st.caption("Best action")
-st.subheader(best.label, anchor=False)
+st.subheader(f"Best Action: {best.label}", anchor=False)
 st.metric("Win probability, playing optimally", f"{best.win:.1%}", width="content")
 
 odd = [w for w, flag in zip(("Our", "Their"), net.unusual(us, them), strict=True) if flag]

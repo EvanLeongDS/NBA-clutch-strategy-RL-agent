@@ -7,7 +7,7 @@ A "clutch" situation here is the last 2:00 of the 4th quarter or overtime with t
 **Status:** both phases are done ([results/RESULTS.md](results/RESULTS.md)).
 
 - **Phase 1 (weeks 1 to 3):** data, a simulator that passes its validation gate on a held-out season, exact and Q-learning agents, and the evaluation against real coaches. Inside that simulator the optimal policy is worth about 0.7 wins per team per season.
-- **Phase 2 (weeks 4 to 7):** the ten real players, shot locations, timeouts, and a Deep Q-Network. In the more detailed simulator the Phase 1 policy is worth 0.8 wins and the best policy 1.3. Knowing who is on the floor accounts for only 0.02 of that. The network passes three of its four checks: it does not react enough to who takes the shot when down 3.
+- **Phase 2 (weeks 4 to 7):** the ten real players, shot locations, timeouts, and a Deep Q-Network. In the more detailed simulator the Phase 1 policy is worth 0.3 wins and the best policy 1.0. Knowing who is on the floor accounts for only 0.03 of that. The network gets 89% of the possible gain and passes two of its four checks: up 3 it never waits to foul their weakest free-throw shooter, and down 3 it hardly reacts to who takes the shot.
 - **Not run yet:** the dashboard is ready for Azure Container Apps but not deployed. The network was trained on a laptop; the Azure ML jobs in [`infra/aml/`](infra/aml/) are written and checked offline only.
 
 ## Data
@@ -197,9 +197,9 @@ Phase 1 plays every game with average players. Phase 2 puts the ten players on t
 
 | Validation ladder, three seeds | |
 |---|---|
-| With average players, agrees with the exact policy (target 95%) | ✅ 97 to 98% |
-| Fouls their weakest free-throw shooter in particular | ⚠️ always him when it fouls, but up 3 with 14 to 20 s left it sometimes defends where a foul is better by about 0.2 pp |
-| Takes more 3s when down 3 with a better shooter | ⚠️ in the right direction, but too little: it values the 3 more by 0.01 to 0.45 pp, against 0.74 for the exact answer |
+| With average players, agrees with the exact policy (target 95%) | ✅ 98% |
+| Fouls their weakest free-throw shooter in particular | ❌ never waits for him (the exact answer does in 23% of the states up 3 with 24 s or less): it fouls whoever has the ball, or defends. That costs 0.06 to 0.08 pp per state, and up to 1.4 pp with about 9 s left when the offense has no timeouts |
+| Takes more 3s when down 3 with a better shooter | ❌ hardly: a better shooter moves its value of the 3 by −0.01 to +0.27 pp, against +0.73 for the exact answer |
 | Flags unusual lineups, and is less accurate on them | ✅ |
 
 "Agrees" means within 0.25 points of win probability of the best action. On 24 games it never saw, it gets 99% of the clear decisions right (those where the best action leads by a point or more).
@@ -209,25 +209,26 @@ Phase 1 plays every game with average players. Phase 2 puts the ten players on t
 | Policy | Win % in games close at 2:00 | Wins per team per 82 games, vs real coaches |
 |---|---|---|
 | Real coaches | 50.0% | reference |
-| Phase 1 policy (tabular, v1 simulator) | 52.7% | +0.77 (0.74 to 0.81) |
-| Also calls its own timeouts | 53.2% | +0.92 (0.89 to 0.96) |
-| Also picks the spot, the star, and whom to foul | 54.4% | +1.25 (1.20 to 1.30) |
-| DQN (sees both lineups) | 54.0% | +1.16 (1.11 to 1.22) |
-| Exact optimum for each pair of lineups | 54.4% | +1.27 (1.21 to 1.32) |
+| Phase 1 policy (tabular, v1 simulator) | 51.0% | +0.29 (0.28 to 0.31) |
+| Same five choices, re-solved in v2 | 51.4% | +0.40 (0.38 to 0.42) |
+| Also calls its own timeouts | 51.8% | +0.53 (0.50 to 0.55) |
+| Also picks the spot, the star, and whom to foul | 53.4% | +0.98 (0.95 to 1.02) |
+| DQN (sees both lineups) | 53.1% | +0.89 (0.86 to 0.93) |
+| Exact optimum for each pair of lineups | 53.5% | +1.01 (0.97 to 1.04) |
 
-- **More choices are worth 0.48 wins per team per season** on top of Phase 1: 0.33 from choosing the spot (often the rim rather than just "a 2"), the star and whom to foul, 0.10 from timeouts, and the rest from solving in the better simulator.
-- **Phase 1 was too optimistic about itself.** Its policy is worth 0.77 wins here, against 1.22 in its own simulator on the same games. The likely reason is that a team now has to spend time finding the shot it asks for.
-- **Knowing which ten players are on the floor adds 0.02.** Clock and score decide the end of a game far more than who is on the floor does, at least in what this model can see.
-- **The DQN** is worth 0.39 wins more than the Phase 1 policy, but 0.09 less than the best fixed policy that ignores the lineups. What it offers is one network that answers instantly for any two lineups.
-- **Foul up 3? With 15 seconds or less, always:** it was better for all 600 real lineup pairs tested. **With about 24 seconds left, it depends on who you'd send to the line:** 76% of lineups should foul when the weakest free-throw shooter is under 55%, and 16% when that player makes 70% or more.
+- **More choices are worth 0.69 wins per team per season** on top of Phase 1: 0.45 from choosing the spot (often the rim rather than just "a 2"), the star and whom to foul, 0.13 from timeouts, and 0.10 from solving the same five choices in the better simulator.
+- **The two simulators disagree on how much the Phase 1 policy is worth:** 0.66 wins in its own simulator and 0.29 in this one, on the same games. Both fit the real games equally well, and a shot takes as long to get off in both; they value the shot differently (league make rates against shot locations). Down 2 with 15 to 35 seconds left, Phase 1 rates a 2 and a 3 about even and Phase 2 prefers the 3 by 1 to 2 points. Real games are too few to settle calls that close, so either simulator's gains could be off by about a factor of two.
+- **Knowing which ten players are on the floor adds 0.03.** Clock and score decide the end of a game far more than who is on the floor does, at least in what this model can see.
+- **The DQN** gets 89% of the possible gain: 0.60 wins more than the Phase 1 policy, but 0.09 less than the best fixed policy that ignores the lineups. What it offers is one network that answers instantly for any two lineups.
+- **Foul up 3? With 8 seconds or less, always:** it was better for all 600 real lineup pairs tested. **Around 10 seconds, it depends on who you'd send to the line:** every pair should foul when their weakest free-throw shooter makes under 65%, and 65% of pairs when that player makes 70% or more. **From 15 seconds on, never.**
 
 ![foul up 3](results/figures/foul_up3_by_shooter.png)
 
-These gains are upper bounds, like those of Phase 1. The largest assumption is how fast a team finds the shot it wants: if hunting for one were no faster than normal offense, the best policy would gain 3.8 points of win probability instead of 4.4 ([results/EVALUATION_V2.md](results/EVALUATION_V2.md)).
+These gains are upper bounds, like those of Phase 1. The largest assumption is how fast a team finds the shot it wants: if hunting for one were no faster than normal offense, the best policy would gain 2.9 points of win probability instead of 3.4 ([results/EVALUATION_V2.md](results/EVALUATION_V2.md)).
 
 ### Zone defense
 
-Public play-by-play does not say when a team plays zone. Of the three options in PLAN.md §7.5 this project uses the third, zone as a scenario to vary: labeled possessions (Synergy) are paid, and team-level zone rates would say nothing about the possession at hand. Down 2 with 10 seconds left it changes the answer: a 2 is 1.2 points better against a normal defense, and a 3 is 0.7 points better against a zone that gives up 20% more looks from three.
+Public play-by-play does not say when a team plays zone. Of the three options in PLAN.md §7.5 this project uses the third, zone as a scenario to vary: labeled possessions (Synergy) are paid, and team-level zone rates would say nothing about the possession at hand. In the situations tested no zone up to 40% changes the answer: the 3 is already the better shot down 2 (by 1.5 points with 10 seconds left against a normal defense) and down 3, and the 2 stays better down 1. Each 10% of zone moves the 3 by about 0.7 to 2.1 points.
 
 ### Teams and coaches in the last two minutes
 
@@ -240,13 +241,13 @@ Two dashboard pages show what teams really do in these situations, for any range
 
 ### Live games
 
-The dashboard's *Live games* page follows the games being played. It waits on today's scoreboard, and when a game reaches the clutch (2:00 or less left in the 4th quarter or overtime, score within 6) it switches to it by itself and shows the best choice for both teams or for the one you follow: each option's win probability, what to do as the clock runs, the win probability so far, and the advice and points scored at every play. An overtime game is followed from its first play; a game leaves the page when it ends. The numbers are redrawn in place every second from ESPN's answers every 3 seconds, without reloading the page. Any finished game can be replayed the same way.
+The dashboard's first page, *Live games*, follows the games being played. It waits on today's scoreboard (on a day without games it says so, and when the next ones are), and when a game reaches the clutch (2:00 or less left in the 4th quarter or overtime, score within 6) it switches to it by itself and shows the best choice for both teams or for the one you follow: each option's win probability, what to do as the clock runs, the win probability so far, and the advice and points scored at every play. An overtime game is followed from its first play; a game leaves the page when it ends. The numbers are redrawn in place every second from ESPN's answers every 3 seconds, without reloading the page. Any finished game can be replayed the same way.
 
 It reads ESPN's public scoreboard and play-by-play ([`app/live.py`](app/live.py)) and works out who has the ball, fouls to give, timeouts and the ten players on the floor. Checked on 56 finished games against the possessions parsed from stats.nba.com, the ball, score and clock agree in 521 of 530 states, fouls to give in all of those, and lineups in 580 of 583. The feed is unofficial and runs behind the arena. In the last 5 seconds the network rates a team that trails by a point or two and has the ball higher than real teams did (about 37% against 25% down 1 with 4 to 5 seconds left), partly because it would play better and partly because the simulator lets a team call a timeout at once, and the page says so.
 
 ### Dashboard, by lineup
 
-The first page of the dashboard: pick two teams and the five players on each side, and the recommendation follows at once. The player menus list each team's current roster, with injured players marked. It warns when a lineup is unlike the ones the network was trained on, and when the best options are too close to call.
+The second page of the dashboard: pick two teams and the five players on each side, and the recommendation follows at once. The player menus list each team's current roster, with injured players marked. It warns when a lineup is unlike the ones the network was trained on, and when the best options are too close to call.
 
 ## Quickstart
 
@@ -357,7 +358,7 @@ src/clutch/eval/     validation gates, optimal-policy report, policy comparisons
                      decision scores of teams and coaches
 src/clutch/audit.py  label audit
 src/clutch/update.py this season's games, rosters and injuries for the dashboard
-app/                 Streamlit dashboard: by lineup, live games, by team, team report, coach rankings (reads
+app/                 Streamlit dashboard: live games, by lineup, by team, team report, coach rankings (reads
                      only app/data/, and ESPN's feed for live games), Dockerfile
 sql/                 schema, staging views, marts
 results/             reports and figures (RESULTS.md is the summary)
