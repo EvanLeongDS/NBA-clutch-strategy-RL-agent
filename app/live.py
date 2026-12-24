@@ -141,6 +141,7 @@ class Moment:
     timeouts: dict
     floor: dict = field(hash=False)            # five names per team, or None when unknown
     n: int = 0                                  # its place among the moments of the game
+    actor: str | None = None                    # the team that made the play, when the log says
 
     def margin(self, team: str) -> int:
         return self.score[team] - next(v for k, v in self.score.items() if k != team)
@@ -245,7 +246,18 @@ def moments(summary: dict) -> list[Moment]:
                               sum(n == period and c <= 180 for n, c in used[t]), period, clock)
              for t in teams},
             {t: tuple(sorted(names.get(i, "") for i in floor[t])) if len(floor[t]) == 5 else None
-             for t in teams}, len(out)))
+             for t in teams}, len(out), team))
+    return out
+
+
+def roster(summary: dict) -> dict[str, dict]:
+    """Everybody in the box score by name: team, ESPN id, jersey number and position (the last two when
+    given)."""
+    out = {}
+    for b in summary.get("boxscore", {}).get("players", []):
+        for a in (a["athlete"] for s in b.get("statistics", []) for a in s.get("athletes", [])):
+            out[a["displayName"]] = {"team": b["team"]["id"], "id": a["id"], "jersey": a.get("jersey", ""),
+                                     "position": (a.get("position") or {}).get("abbreviation", "")}
     return out
 
 
@@ -334,14 +346,15 @@ class Advisor:
         """Every action `team` has at this moment, best first. t: the same moment with t seconds left."""
         key = self._key(m, team, t)
         if key not in self.tables:
-            self.tables[key] = engine.action_table(self.values(m, team, t), *self.names(m, team))
+            self.tables[key] = engine.action_table(self.values(m, team, t), *self.names(m, team),
+                                                   m.margin(team) < 0)
         return self.tables[key]
 
     def plan(self, m: Moment, team: str) -> pd.DataFrame:
         """The advice if nothing changes while the clock runs down: from, to (seconds left), label, win.
         It only switches when another action is better by more than the network's own error."""
         rows, now, star, worst = [], None, *self.names(m, team)
-        label = [engine.LABELS[a].format(star=star, worst=worst) for a in engine.OFFENSE + engine.DEFENSE]
+        label = [engine.label(a, star, worst, m.margin(team) < 0) for a in engine.OFFENSE + engine.DEFENSE]
         ts = range(int(np.clip(np.floor(m.clock), 1, SECONDS)), 0, -1)
         new = [k for k in (self._key(m, team, t) for t in ts) if k not in self.q]
         if new:                                         # every second still to come, in one pass
@@ -372,7 +385,8 @@ def decisions(ms: list[Moment]) -> list[Moment]:
         same = out and (out[-1].period, out[-1].clock, out[-1].ball, out[-1].score) == (
             m.period, m.clock, m.ball, m.score)
         if same:
-            m = replace(m, text=out[-1].text if m.text.count(" enters the game") else m.text)
+            if m.text.count(" enters the game"):
+                m = replace(m, text=out[-1].text, actor=out[-1].actor)
             out.pop()
         out.append(m)
     return out

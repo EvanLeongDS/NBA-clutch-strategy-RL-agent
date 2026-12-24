@@ -15,12 +15,24 @@ from pathlib import Path
 import streamlit as st
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import look  # noqa: E402
+import refresh  # noqa: E402
 
 st.set_page_config(page_title="NBA clutch decisions", layout="wide")
+
+
+@st.cache_resource(show_spinner=False)
+def keep_current():
+    """Once per server: ratings, rosters and injuries from ESPN now and every few hours (refresh.py)."""
+    return refresh.start()
+
+
+keep_current()
 # Side-by-side columns stack once they would be narrower than this; Streamlit alone waits for a phone-sized
 # window, and names and chart labels get cut off long before that.
 st.html("<style>[data-testid=stMain] [data-testid=stHorizontalBlock] {flex-wrap: wrap;} "
         "[data-testid=stMain] [data-testid=stColumn] {min-width: min(350px, 100%);}</style>")
+st.html(look.style())                     # team colors, logos and photos: scorebug, cards, play-by-play
 st.navigation([
     st.Page("live_feed.py", title="Live games", icon=":material/sensors:", default=True),
     st.Page("lineups.py", title="By lineup", icon=":material/groups:"),

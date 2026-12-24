@@ -1,4 +1,15 @@
+import atexit
+import os
+import shutil
+import tempfile
+
 import pytest
+
+# The dashboard keeps its ratings current from ESPN in a cache folder (app/refresh.py). Tests read the data in
+# app/data only, whatever a running dashboard has fetched, and never start the refresh.
+os.environ["CLUTCH_CACHE"] = tempfile.mkdtemp(prefix="clutch-test-cache-")
+os.environ["CLUTCH_REFRESH"] = "0"
+atexit.register(shutil.rmtree, os.environ["CLUTCH_CACHE"], ignore_errors=True)
 
 HOME, AWAY = 1610612744, 1610612738  # GSW, BOS
 HP, AP = 201939, 1628369             # one player per team

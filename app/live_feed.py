@@ -7,11 +7,13 @@ from __future__ import annotations
 
 import time
 from datetime import UTC, date, datetime, timedelta
+from functools import cache
 
 import altair as alt
 import blocks
 import engine
 import live
+import look
 import pandas as pd
 import requests
 import streamlit as st
@@ -23,11 +25,10 @@ PLAY_SPEED = 2                 # seconds per play in a replay
 BOTH = "Both teams"
 LIVE, BOARD, REPLAY = "Live now", "Today's scoreboard", "Replay a finished game"
 # Room kept for what changes size with the play (5 lines of notes under each team, 2 for the last play, 5
-# options of one line each, though a team on defense has 2 or 3), so that nothing below it moves; and no
-# "running" sign blinking in the corner at every redraw.
+# options, though a team on defense has 2 or 3, and the five on the floor), so that nothing below it moves;
+# and no "running" sign blinking in the corner at every redraw.
 STYLE = ("<style>[class*='st-key-notes_'] {min-height: 7rem} .st-key-playline {min-height: 2.8rem} "
-         "[class*='st-key-options_'] {min-height: 12rem} "
-         "[class*='st-key-options_'] :is(td, th, td *, th *) {white-space: nowrap !important} "
+         "[class*='st-key-options_'] {min-height: 13rem} [class*='st-key-floor_'] {min-height: 8.6rem} "
          "[data-testid='stStatusWidget'] {visibility: hidden}</style>")
 TOO_LATE = 6                   # seconds: below this the network is above what real teams managed (see show)
 FEED_ERRORS = (requests.RequestException, ValueError, KeyError, TypeError)
@@ -62,17 +63,28 @@ def matchup(g: live.Game) -> str:
     return f"{nick(g.names[g.away])} at {nick(g.names[g.home])}"
 
 
+def colors(g: live.Game) -> dict[str, str]:
+    """Each team's color, the away team's switched when the two are alike."""
+    away, home = look.pair(*(look.team(g.names[t]) for t in (g.away, g.home)))
+    return {g.away: away, g.home: home}
+
+
+def paint(g: live.Game) -> None:
+    """Team colors for the cards. Called outside the fragments, which then only change numbers."""
+    st.html(look.paint({f"card_{t}": c for t, c in colors(g).items()}))
+
+
 @st.cache_resource(max_entries=20, show_spinner=False)
-def _advisor(names: tuple, home: str | None, code: int, net: int) -> live.Advisor:
+def _advisor(names: tuple, home: str | None, code: int, net: int, ratings: str) -> live.Advisor:
     return live.Advisor(blocks.network(), blocks.ratings(), dict(names), home)
 
 
 def advisor(g: live.Game, summary: dict) -> live.Advisor:
     """One per game, kept between redraws: it remembers the advice it has worked out."""
     neutral = summary["header"]["competitions"][0].get("neutralSite", False)
-    # a new one when live.py or the network changes (a new network file, or an edit to engine.py)
+    # a new one when live.py, the network (a new file, or an edit to engine.py) or the ratings change
     return _advisor(tuple(sorted(g.names.items())), None if neutral else g.home, id(live.Advisor),
-                    id(blocks.network()))
+                    id(blocks.network()), blocks.ratings_version())
 
 
 def parsed(summary: dict) -> tuple[list[live.Moment], list[live.Moment]]:
@@ -93,21 +105,49 @@ def slot(kind: str, text: str) -> None:
 
 
 # ------------------------------------------------------------------------------- one moment
-def card(ad: live.Advisor, m: live.Moment, before: live.Moment | None, team: str, name: str) -> None:
-    """What this team should do now, how much it matters, and what comes next if nothing changes."""
+def on_floor(ad: live.Advisor, m: live.Moment, team: str, roster: dict, color: str) -> str:
+    """The five on the floor with their photos: who the network treats as the star (the shots "for" him) and
+    the weakest free-throw shooter (whom the other team would wait to foul)."""
+    names = m.floor[team]
+    if names is None:
+        return ('<div class="cl-floorbox"><div class="cl-label">On the floor</div>'
+                '<div class="cl-ps">Not known yet.</div></div>')
+    five = ad.side(team, names)[1]                 # rows in the order of `names`, or None
+    star = worst = None
+    if five is not None:
+        star, worst = engine.star_of(five), engine.worst_free_throws(five)
+    players = []
+    for i, name in enumerate(names):
+        who = roster.get(name, {})
+        url = (look.espn_photo(who["id"]) if who.get("id")
+               else look.nba_photo(five.index[i]) if five is not None else "")
+        sub = [f"#{who['jersey']}" if who.get("jersey") else who.get("position", "")]
+        if five is not None:
+            sub.append(f"FT {five.p_ft.iloc[i]:.0%}")
+        players.append({"name": name, "photo": url, "sub": " · ".join(x for x in sub if x),
+                        "badges": ["Star"] * (i == star) + ["Weakest FT"] * (i == worst)})
+    # the bench too, out of sight: a player coming in then has his photo at once
+    bench = [look.espn_photo(r["id"]) for n, r in roster.items() if r.get("team") == team and n not in names]
+    return look.floor(players, color, preload=bench)
+
+
+def card(ad: live.Advisor, m: live.Moment, before: live.Moment | None, team: str, name: str,
+         roster: dict, color: str) -> None:
+    """What this team should do now, how much it matters, what comes next if nothing changes, and who is on
+    the floor. Each part is its own element, so a redraw only touches the ones whose numbers moved."""
     q = ad.table(m, team)
     best, close = q.iloc[0], q[q.behind_best < engine.NEAR_TIE].label.tolist()
-    st.caption(f"{name}, {'with the ball' if m.ball == team else 'on defense'}")
+    ball = m.ball == team
+    st.html(look.team_head(look.team(name), name, "With the ball" if ball else "On defense", ball, color))
     st.subheader(best.label, anchor=False)
     change = (None if before is None
               else f"{100 * (best.win - ad.win(before, team)):+.1f} points since the last play")
     st.metric("Win probability, playing optimally", f"{best.win:.1%}", change, width="content")
     top = q.head(5)
-    with st.container(key=f"options_{team}"):     # one line per option (STYLE), so the table keeps its height
-        st.table(pd.DataFrame({
-            "option": top.label, "win": [f"{100 * w:.1f}%" for w in top.win],
-            "behind the best": ["" if b == 0 else f"−{100 * b:.1f}" for b in top.behind_best]}),
-            hide_index=True)
+    with st.container(key=f"options_{team}"):     # a least height (STYLE), so the card keeps its size
+        st.html(look.options(zip(top.label, top.win, top.behind_best, strict=True), color))
+    with st.container(key=f"floor_{team}"):
+        st.html(on_floor(ad, m, team, roster, color))
     plan = ad.plan(m, team)
     steps = [f"{r.label} ({r['from']} to {r.to} s)" if r["from"] > r.to else f"{r.label} ({r.to} s)"
              for _, r in plan.iterrows()]
@@ -148,15 +188,22 @@ def last_play(states: list[live.Moment], last: live.Moment, g: live.Game) -> str
     return out
 
 
-def details(m: live.Moment, g: live.Game) -> str:
-    part = [f"{nick(g.names[t])}: {m.timeouts[t]} timeout{'' if m.timeouts[t] == 1 else 's'}, "
-            f"{'a' if m.to_give[t] else 'no'} foul to give" for t in (g.away, g.home)]
-    return "; ".join(part) + "."
+def period_name(period: int) -> str:
+    return "4th quarter" if period == 4 else live.period_text(period)
 
 
-def _timeline_spec() -> dict:
-    """The chart, without its data. It never changes, so on a new play the browser only moves the points;
-    a chart whose spec changed would be built again from nothing, and blink."""
+def scorebug(m: live.Moment, g: live.Game, tag: str = "", hot: bool = False) -> str:
+    """Both teams at this moment: score, the ball, timeouts left and fouls to give, and the clock."""
+    sides = [look.Side(look.team(g.names[t]), nick(g.names[t]), m.score[t], m.ball == t, m.timeouts[t],
+                       m.to_give[t]) for t in (g.away, g.home)]
+    return look.scorebug(*sides, period_name(m.period), live.clock_text(m.clock), tag, hot,
+                         label=f"{matchup(g)}: {situation(m, g)}")
+
+
+@cache
+def timeline_spec(color: str) -> dict:
+    """The chart, without its data. It changes only with the team followed, so on a new play the browser only
+    moves the points; a chart whose spec changed would be built again from nothing, and blink."""
     x = alt.X("left:Q", title="seconds left", scale=alt.Scale(domain=[live.SECONDS, 0], nice=False),
               axis=alt.Axis(gridColor=blocks.GRID, domain=False, values=list(range(120, -1, -20))))
     y = alt.Y("win:Q", title=None, scale=alt.Scale(domain=[0, 1]),
@@ -165,13 +212,18 @@ def _timeline_spec() -> dict:
            alt.Tooltip("score:N", title="Score"), alt.Tooltip("play:N", title="Play"),
            alt.Tooltip("best:N", title="Best choice"),
            alt.Tooltip("win:Q", title="Win probability", format=".1%")]
-    layers = [alt.Chart(alt.Data(values=[{"y": 0.5}])).mark_rule(color=blocks.GRAY, strokeDash=[4, 4])
+    order = alt.Order("left:Q", sort="descending")
+    layers = [alt.Chart().transform_filter("datum.now")          # shaded from 50% to the line
+              .mark_area(color=color, opacity=0.12, interpolate="step-after")
+              .encode(x=x, y=y, y2=alt.Y2Datum(0.5), detail="period:N", order=order),
+              alt.Chart(alt.Data(values=[{"y": 0.5}])).mark_rule(color=blocks.GRAY, strokeDash=[4, 4])
               .encode(y="y:Q")]
-    for keep, color, size in (("!datum.now", blocks.GRAY, 50), ("datum.now", blocks.BLUE, 80)):
+    for keep, color_, size in (("!datum.now", blocks.GRAY, 50), ("datum.now", color, 80)):
         layers += [
-            alt.Chart().transform_filter(keep).mark_line(color=color, strokeWidth=2, interpolate="step-after")
-            .encode(x=x, y=y, detail="period:N", order=alt.Order("left:Q", sort="descending")),
-            alt.Chart().transform_filter(keep).mark_point(filled=True, size=size, opacity=1, color=color,
+            alt.Chart().transform_filter(keep)
+            .mark_line(color=color_, strokeWidth=2.5, interpolate="step-after")
+            .encode(x=x, y=y, detail="period:N", order=order),
+            alt.Chart().transform_filter(keep).mark_point(filled=True, size=size, opacity=1, color=color_,
                                                           stroke="white", strokeWidth=1.5)
             .encode(x=x, y=y, tooltip=tip)]
     layers += [                                     # each earlier period named at its end; the last value
@@ -184,10 +236,7 @@ def _timeline_spec() -> dict:
     return alt.layer(*layers).properties(height=260, padding=pad).configure_view(strokeWidth=0).to_dict()
 
 
-TIMELINE = _timeline_spec()
-
-
-def timeline(ad: live.Advisor, ms: list[live.Moment], team: str, name: str) -> None:
+def timeline(ad: live.Advisor, ms: list[live.Moment], team: str, name: str, color: str) -> None:
     """Win probability of one team through the clutch: the period being played in blue, earlier ones (the 4th
     quarter of a game in overtime) in gray."""
     now = ms[-1]
@@ -201,47 +250,50 @@ def timeline(ad: live.Advisor, ms: list[live.Moment], team: str, name: str) -> N
     if not d.now.all():
         title += " (" + " and ".join(d[~d.now].period.unique()) + " in gray)"
     st.subheader(title, anchor=False)
-    st.vega_lite_chart(d, TIMELINE, width="stretch")
+    st.vega_lite_chart(d, timeline_spec(color), width="stretch")
 
 
 def log(ad: live.Advisor, states: list[live.Moment], ms: list[live.Moment], g: live.Game) -> None:
+    """Every decision so far, newest first, as a play-by-play: who made the play, the score after it, and the
+    best choice for both teams (a dot marks the team with the ball)."""
     st.subheader("Every play so far", anchor=False)
-    rows = []
+    color, rows = colors(g), []
     for i in range(len(ms) - 1, -1, -1):
         m = ms[i]
         plays = live.scoring(states, ms[i - 1].n if i else -1, m.n)
-        r = {"clock": f"{live.period_text(m.period)} {live.clock_text(m.clock)}",
-             "score": f"{m.score[g.away]}–{m.score[g.home]}", "what happened": m.text,
-             "scored": points(plays, g), "ball": nick(g.names[m.ball])}
-        for t in (g.away, g.home):
-            r[f"best for the {nick(g.names[t])}"] = ad.table(m, t).label.iloc[0]
-        rows.append(r)
-    st.table(pd.DataFrame(rows), hide_index=True)
+        rows.append({
+            "team": look.team(g.names[m.actor]) if m.actor in g.names else None,
+            "clock": f"{live.period_text(m.period)} {live.clock_text(m.clock)}", "text": m.text,
+            "away": m.score[g.away], "home": m.score[g.home], "scored": points(plays, g),
+            "color": color[plays[-1][1]] if plays else "",
+            "best": [(nick(g.names[t]), ad.table(m, t).label.iloc[0], m.ball == t)
+                     for t in (g.away, g.home)]})
+    st.html(look.plays(rows))
 
 
 def show(g: live.Game, ad: live.Advisor, states: list[live.Moment], ms: list[live.Moment], follow: str,
-         waiting: str = "", logged: list[live.Moment] | None = None, status: str | None = None) -> None:
+         waiting: str = "", logged: list[live.Moment] | None = None, status: str | None = None,
+         tag: str = "", roster: dict | None = None) -> None:
     """states: every state of the game up to now; ms: the decisions so far, the last one is now. waiting: why
     nobody can decide anything right now. logged: the decisions as the play log has them, for the chart and
     the list of plays, which then change only when a play is logged and not with every tick of the clock.
     status: live only, a line that is always there, so that the page never moves: why nobody can decide (in
-    blue) or else this."""
-    name = {t: nick(n) for t, n in g.names.items()}
+    blue) or else this. tag: the chip under the clock ("Final", "Replay"); in the clutch it says so.
+    roster: live.roster of the box score, for the players' photos and numbers."""
+    name, color = {t: nick(n) for t, n in g.names.items()}, colors(g)
     now, before = ms[-1], ms[-2] if len(ms) > 1 else None
-    st.markdown(f"**{situation(now, g)}**")
+    hot = not tag and g.state == "in" and live.in_clutch(now.period, now.clock, now.margin(g.home))
+    st.html(scorebug(now, g, "Clutch" if hot else tag, hot))
     with st.container(key="playline"):
-        st.caption(f"{last_play(states, states[-1] if waiting else now, g)} {details(now, g)}")
+        st.caption(last_play(states, states[-1] if waiting else now, g))
     if status is None:
         slot("info", waiting)
     else:
         st.caption(f":blue[**{waiting}**]" if waiting else status or "\u00a0")
     pick = [t for t in (g.away, g.home) if follow in (BOTH, name[t])]
-    if len(pick) == 2:
-        for col, t in zip(st.columns(2, gap="large"), pick, strict=True):
-            with col:
-                card(ad, now, before, t, name[t])
-    else:
-        card(ad, now, before, pick[0], name[pick[0]])
+    for col, t in zip(st.columns(len(pick), gap="medium"), pick, strict=True):
+        with col, st.container(key=f"card_{t}"):
+            card(ad, now, before, t, name[t], roster or {}, color[t])
     # under the numbers, so that they do not move when it shows up
     behind = -now.margin(now.ball)
     late = (behind == 1 and now.clock < TOO_LATE) or (behind == 2 and now.clock < 1.5)
@@ -251,7 +303,7 @@ def show(g: live.Game, ad: live.Advisor, states: list[live.Moment], ms: list[liv
          "4%. Part of the gap is better choices (a timeout, a drive to the rim), part is the simulator, "
          "which lets a team call a timeout at once." if late else "")
     chart_team = pick[0] if len(pick) == 1 else g.home
-    timeline(ad, logged or ms, chart_team, name[chart_team])
+    timeline(ad, logged or ms, chart_team, name[chart_team], color[chart_team])
     log(ad, states, logged or ms, g)
 
 
@@ -262,12 +314,13 @@ def follow_menu(g: live.Game) -> str:
 
 # ------------------------------------------------------------------------------- live
 def today(games: list[live.Game]) -> None:
+    """Every game of the day as a tile: games being played first, a game in the clutch marked."""
     order = {"in": 0, "pre": 1, "post": 2}
     rows = sorted(games, key=lambda g: (order.get(g.state, 3), g.start))
-    st.table(pd.DataFrame([{
-        "game": matchup(g), "status": g.detail + (" · clutch" if g.clutch else ""),
-        "score": "" if g.state == "pre" else f"{g.score[g.away]}–{g.score[g.home]}"} for g in rows]),
-        hide_index=True)
+    st.html(look.tiles([(
+        *(look.Side(look.team(g.names[t]), nick(g.names[t]), None if g.state == "pre" else g.score[t])
+          for t in (g.away, g.home)),
+        g.detail, "Clutch" if g.clutch else "Live" if g.state == "in" else "") for g in rows]))
 
 
 def weekday(d: date) -> str:
@@ -363,7 +416,7 @@ def live_view() -> None:
         g = options[picked]
         if ss.get("live_shown") != picked:
             fetch(_summary, picked, REFRESH if g.state == "in" else 60)
-        st.subheader(matchup(g), anchor=False)
+        paint(g)
         follow = follow_menu(g)
     ss["live_shown"] = picked
     ss["live_drawn"] = shape(games)
@@ -423,7 +476,8 @@ def numbers(picked: str | None, follow: str) -> None:
     if latest.at and g.state == "in":
         ago = (datetime.now(UTC) - datetime.fromisoformat(latest.at.replace("Z", "+00:00"))).total_seconds()
         ago = f"The last play was logged {max(ago, 0):.0f} seconds ago."
-    show(g, advisor(g, summary), states, ms, follow, waiting, logged, ago)
+    show(g, advisor(g, summary), states, ms, follow, waiting, logged, ago,
+         tag="Final" if g.state == "post" else "", roster=live.roster(summary))
 
 
 # ------------------------------------------------------------------------------- scoreboard
@@ -467,7 +521,7 @@ def replay_view(g: live.Game, summary: dict, playing: bool) -> None:
         step = st.slider("Play", 1, len(ms), 1, key=key)
     else:
         step = 1
-    show(g, advisor(g, summary), states, ms[:step], follow_menu(g))
+    show(g, advisor(g, summary), states, ms[:step], follow_menu(g), tag="Replay", roster=live.roster(summary))
 
 
 def replay() -> None:
@@ -494,6 +548,7 @@ def replay() -> None:
         return
     st.subheader(label(picked), anchor=False)
     st.caption(f"{blocks.day(when.isoformat())}. Players are rated as of today, not as of that night.")
+    paint(games[picked])
     st.fragment(run_every=PLAY_SPEED if playing else None)(replay_view)(games[picked], summary, playing)
 
 

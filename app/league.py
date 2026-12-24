@@ -8,11 +8,12 @@ from __future__ import annotations
 
 import altair as alt
 import core
+import look
 import pandas as pd
 import streamlit as st
 
 RATES = (("fg2", "2s"), ("fg3", "3s"), ("ft", "free throws"), ("oreb", "offensive rebounds"))
-BLUE, GRAY, TEXT, TEXT_2 = "#257de0", "#c4c4c4", "#191919", "#666666"
+BLUE, GRAY, TEXT, TEXT_2 = "#257de0", "#9aa3ae", "#191919", "#666666"
 
 
 @st.cache_data
@@ -65,19 +66,22 @@ v_opt, v_coach = core.win_now(tab, s)
 st.title("End-of-game decisions")
 fouls = (" · we have a foul to give" if ftg_us else "") + (" · they have a foul to give" if ftg_them else "")
 us = teams.get(team)
+me = look.team(us["id"]) if us else None
+color = me.ink if me else BLUE                    # the team's own color on this page, blue for the league
+where = f"{us['conference']}ern Conference · {us['division']} Division" if us else "All 30 teams"
+st.html(look.banner(me, us["name"] if us else "League average", where))
+st.html(look.paint({"hero": color}))
 st.caption(f"{us['name'] if us else 'League average'} · {s.describe()}{fouls}")
 if us:
     r = us["rates"]
     st.caption(f"{us['short']}, {seasons_team} (league average in brackets): "
                + ", ".join(f"{name} {100 * r[k][0]:.1f}% ({100 * r[k][1]:.1f}%)" for k, name in RATES) + ".")
 
-with st.container(horizontal=True, gap="large"):      # wraps on narrow screens; columns would cut the labels
+with st.container(horizontal=True, gap="large", key="hero"):   # wraps on narrow screens; columns cut labels
     st.metric("Best action", rec["label"], width="content")
     st.metric("Win probability, playing optimally", f"{v_opt:.1%}", width="content")
     st.metric("Win probability, playing like real coaches", f"{v_coach:.1%}", width="content",
               delta=f"{100 * (v_coach - v_opt):+.1f} pp", delta_color="normal")
-    if pd.notna(rec["confidence"]):
-        st.metric("Bootstrap refits that agree", f"{rec['confidence']:.0%}", width="content")
 if rec["near_tie"]:
     st.info(f"Near tie: the best two options are within {100 * rec['gap']:.2f} percentage points. "
             "The choice matters little here.")
@@ -107,7 +111,8 @@ with left:
                 axis=alt.Axis(grid=True, gridColor="#e6e6e6", domain=False)),
         x2=alt.X2Datum(x_lo),
         y=enc_y,
-        color=alt.Color("kind:N", scale=alt.Scale(domain=["best", "other"], range=[BLUE, GRAY]),
+        color=alt.Color("kind:N", scale=alt.Scale(domain=["best", "other"],
+                                                  range=[color, look.mix(color, look.WHITE, 0.62)]),
                         legend=None),
         tooltip=tooltip)
     whiskers = alt.Chart(v.dropna(subset=["lo_pct"])).mark_rule(color=TEXT, strokeWidth=1.5).encode(
@@ -154,7 +159,7 @@ with right:
                                                                           gridColor="#e6e6e6")),
             y=alt.Y("choice:N", sort=None, title=None, axis=alt.Axis(labelLimit=200)),
             yOffset=alt.YOffset("group:N"),
-            color=alt.Color("group:N", scale=alt.Scale(range=[BLUE, "#f47230"]),
+            color=alt.Color("group:N", scale=alt.Scale(range=[GRAY if us else BLUE, color]),
                             legend=alt.Legend(orient="bottom", title=None, direction="vertical", labelLimit=0,
                                               labelExpr="split(datum.label, ', ')")),  # seasons on line 2
             tooltip=[alt.Tooltip("group:N", title="Who"), alt.Tooltip("choice:N", title="Choice"),
@@ -171,6 +176,16 @@ st.divider()
 st.caption(
     "Win probabilities come from an exact dynamic program over the simulator, fit on "
     f"{meta['fit_seasons'][0]} to {meta['fit_seasons'][-1]} NBA play-by-play and calibrated on a holdout "
-    f"season. Bands: {meta['bootstrap_reps']} bootstrap refits over games. The opponent is assumed to play "
-    "like real coaches. Gains are measured inside the model: treat them as upper bounds. Who shoots, the "
-    "matchup and the play call are not modeled.")
+    "season. The opponent is assumed to play like real coaches. Gains are measured inside the model: treat "
+    "them as upper bounds. Who shoots, the matchup and the play call are not modeled.")
+agree = (f" In {rec['confidence']:.0%} of them, **{rec['label'].lower()}** is still the best action here."
+         if pd.notna(rec["confidence"]) else "")
+st.caption(
+    "**How sure is the best action?** The rates behind the simulator come from a limited number of games, "
+    f"so it was refit {meta['bootstrap_reps']} times, each time on the games drawn again at random (some "
+    "counted twice, some left out)" + (", with the team's own rates redrawn within their margin of error"
+                                       if us else "")
+    + f", and solved again.{agree} Near 100% means the call holds up to that noise; 50% or less means "
+    "other options come out best about as often, so it is a close call. The whiskers on the chart are the "
+    "middle 95% of each action's win probability across the same refits. Refits cover only the noise in the "
+    "data, not the simulator's own assumptions.")

@@ -14,10 +14,12 @@ import json
 import shutil
 
 import numpy as np
+import pandas as pd
 from nba_api.stats.static import teams as nba_teams
 
 from clutch import config, update
-from clutch.features.current import Ratings
+from clutch.features import players
+from clutch.features.current import Ratings, season_players
 from clutch.sim import matchup
 from clutch.sim.matchup import PLAYER_COLS, TEAM_COLS, fit_support
 
@@ -29,7 +31,7 @@ def side_models(m: dict) -> dict:
     glm = {"make": ("own2", "own3", "def2", "def3"), "foul": ("own2", "own3"), "oreb": ("off", "def"),
            "turnover": ("off", "def"), "ft": ("intercept", "own", "take")}
     return {"glm": {k: {c: m["glm"][k][c] for c in cs} for k, cs in glm.items()},
-            "shrink": {k: {"league": m["shrink"][k]["league"]} for k in (*matchup.ZONES, "ft", "sf")},
+            "shrink": {k: m["shrink"][k] for k in (*matchup.ZONES, "ft", "sf")},
             "choice": m["choice"], "fouled": m["fouled"]}
 
 
@@ -52,10 +54,31 @@ def write_ratings(r: Ratings, dates: dict) -> None:
     t = r.teams.reset_index()
     t["name"] = t.team_id.map(names)
     t[["team_id", "name", *TEAM_COLS]].to_parquet(data / "teams.parquet", index=False)
+    season = config.CURRENT_SEASON if dates.get("rosters") else config.SEASONS[-1]
+    write_counts(r, season)
     (data / "side_models.json").write_text(json.dumps(
-        {"models": side_models(r.models), "season": config.SEASONS[-1], "through": str(r.through), **dates},
-        indent=1), encoding="utf-8")
+        {"models": side_models(r.models), "season": config.SEASONS[-1], "current_season": season,
+         "through": str(r.through), **dates}, indent=1), encoding="utf-8")
     print(f"{len(p)} players on {p.team_id.nunique()} teams, ratings through {r.through}")
+
+
+def write_counts(r: Ratings, season: str) -> None:
+    """The decayed counts behind the ratings, with names and this season's games and minutes, so that the
+    dashboard can add newer games to them on its own (app/refresh.py)."""
+    data = APP / "data"
+    seen = [season_players(s) for s in (*config.SEASONS, config.CURRENT_SEASON)
+            if (config.RAW_DIR / "players" / f"{s}_regular_season.json.gz").exists()]
+    who = pd.concat(seen)
+    who = who[~who.index.duplicated(keep="last")]
+    now = season_players(season)
+    c = r.counts.set_index("person_id")[["game_date", *players.SKILL, *players.ROLE]]
+    c = c.join(who[["name", "team_id"]], how="inner")
+    c["name"] = r.players.name.reindex(c.index).fillna(c.name)
+    c["gp_season"] = now.gp.reindex(c.index).fillna(0.0).astype(float)
+    c["min_season"] = now.minutes.reindex(c.index).fillna(0.0).astype(float)
+    c.reset_index().to_parquet(data / "counts.parquet", index=False)
+    t = r.team_counts[["team_id", "game_date", *players.TEAM]]
+    t.to_parquet(data / "team_counts.parquet", index=False)
 
 
 def main() -> None:

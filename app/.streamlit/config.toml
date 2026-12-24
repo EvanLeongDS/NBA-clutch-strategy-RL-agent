@@ -8,3 +8,14 @@ gatherUsageStats = false
 base = "light"
 primaryColor = "#257de0"
 textColor = "#191919"
+# Body text in Inter, headings and scores in a condensed face, as on a sports page. Without the network the
+# browser falls back to its own sans-serif.
+font = "Inter:https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap"
+headingFont = "'Barlow Semi Condensed':https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@600;700&display=swap"
+headingFontWeights = 700
+metricValueFontWeight = 700
+borderColor = "#e4e7ec"
+baseRadius = "0.6rem"
+
+[theme.sidebar]
+backgroundColor = "#f5f6f8"

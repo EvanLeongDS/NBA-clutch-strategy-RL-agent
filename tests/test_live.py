@@ -18,6 +18,7 @@ APP = Path(__file__).resolve().parents[1] / "app"
 sys.path.insert(0, str(APP))
 import engine  # noqa: E402
 import live  # noqa: E402
+import look  # noqa: E402
 
 from clutch.parse import possessions  # noqa: E402
 
@@ -139,6 +140,7 @@ def test_advice_at_the_end_of_the_game(advisor):
     assert spurs.win[0] > 0.85 and spurs.set_index("action").behind_best["run_out"] < 0.01
     assert knicks.action[0] in ("foul", "foul_worst")        # they cannot let the Spurs run out the clock
     assert knicks.set_index("action").behind_best["defend"] > 0.1
+    assert "Press, foul Stephon Castle if he gets it" in knicks.label.tolist()     # behind by 1
     early = live.moments(until("1:22", "Brunson makes"))[-1]
     assert advisor.table(early, NYK).action[0] == "defend"
 
@@ -160,6 +162,16 @@ def test_an_unknown_player_makes_the_lineup_average(advisor):
 
 
 # ------------------------------------------------------------------------------- the page
+def html(a: AppTest, kind: str) -> list[str]:
+    """The pieces of the page look.py drew of one kind: "cl-bug" (the scorebug), "cl-tiles" (the scoreboard),
+    "cl-pbp" (the play-by-play), "cl-floorbox" (the five on the floor)."""
+    return [h.value for h in a.html if f'class="{kind}"' in h.value]
+
+
+def bug(a: AppTest) -> str:
+    return " ".join(html(a, "cl-bug"))
+
+
 def open_page(monkeypatch, scoreboard, summary=None) -> AppTest:
     def get(path, **params):
         answer = scoreboard if path == "scoreboard" else summary
@@ -175,12 +187,16 @@ def open_page(monkeypatch, scoreboard, summary=None) -> AppTest:
 def test_a_live_clutch_game_opens_by_itself(monkeypatch, advisor):
     board = {"events": [event("in", 4, "12.0", 106, 105)]}
     a = open_page(monkeypatch, board, until("13.5", "Fox defensive rebound"))
-    assert not a.exception and "12.0 left" in a.markdown[0].value                       # the running clock
+    assert not a.exception and "Spurs at Knicks: Q4, 12.0 left" in bug(a)              # the running clock
     best = advisor.table(live.moments(until("13.5", "Fox defensive rebound"))[-1], SAS).label[0]
-    assert [x.value for x in a.subheader][:2] == ["Spurs at Knicks", best]
-    assert a.subheader[2].value.startswith(("Foul", "Wait to foul")) and len(a.metric) == 2
+    assert a.subheader[0].value == best
+    assert a.subheader[1].value.startswith(("Foul", "Press, foul")) and len(a.metric) == 2
+    assert all(look.esc(look.team(n).logo) in bug(a) for n in NAMES.values())             # both logos
+    floor = html(a, "cl-floorbox")                                                          # ten photos
+    assert len(floor) == 2 and all(f.count('class="cl-pl"') == 5 for f in floor)
+    assert all(f.count(">Star<") == 1 and f.count(">Weakest FT<") == 1 for f in floor)
     a.segmented_control(key="follow_1").set_value("Knicks").run()
-    assert not a.exception and len(a.metric) == 1 and "Knicks" in a.subheader[2].value
+    assert not a.exception and len(a.metric) == 1 and "Knicks" in a.subheader[1].value
 
 
 def test_the_page_warns_about_the_last_seconds(monkeypatch):
@@ -204,7 +220,7 @@ def test_the_page_says_so_when_nobody_can_decide(monkeypatch):
 def test_the_page_waits_for_a_clutch_game_on_the_scoreboard(monkeypatch):
     a = open_page(monkeypatch, {"events": [event("in", 2, "5:00", 50, 40), event("pre", 0, "0.0", 0, 0)]})
     assert not a.exception and a.radio(key="live_mode").value == "Today's scoreboard"
-    assert len(a.table[0].value) == 2 and not a.info
+    assert html(a, "cl-tiles")[0].count('class="cl-tile ') == 2 and not a.info
     a.radio(key="live_mode").set_value("Live now").run()
     assert not a.exception and "No game is in the clutch" in a.info[0].value
     assert "1 is being played" in a.info[0].value
@@ -230,7 +246,8 @@ def test_a_day_without_games_says_so(monkeypatch):
     tomorrow = live.nba_today() + timedelta(days=1)
     board = {"day": {"date": tomorrow.isoformat()}, "events": [event("pre", 0, "0.0", 0, 0, "12:00 PM EST")]}
     a = open_page(monkeypatch, board)
-    assert not a.exception and a.radio(key="live_mode").value == "Today's scoreboard" and not a.table
+    assert not a.exception and a.radio(key="live_mode").value == "Today's scoreboard"
+    assert not html(a, "cl-tiles")
     assert a.info[0].value.startswith("No NBA games today") and f"on {tomorrow:%A}" in a.info[0].value
     a.radio(key="live_mode").set_value("Live now").run()
     assert not a.exception and a.info[0].value.startswith("No NBA games today")
@@ -245,7 +262,7 @@ def test_the_scoreboard_switches_to_a_game_in_the_clutch_once(monkeypatch):
     serve(monkeypatch, {"events": [event("in", 4, "12.0", 106, 105)]}, until("13.5", "Fox defensive rebound"))
     a.run()
     assert not a.exception and a.radio(key="live_mode").value == "Live now"
-    assert "Spurs at Knicks" in a.toast[0].value and a.subheader[0].value == "Spurs at Knicks"
+    assert "Spurs at Knicks" in a.toast[0].value and "Spurs at Knicks" in bug(a)
     a.radio(key="live_mode").set_value("Today's scoreboard").run()                       # going back sticks
     a.run()
     assert not a.exception and a.radio(key="live_mode").value == "Today's scoreboard"
@@ -254,11 +271,10 @@ def test_the_scoreboard_switches_to_a_game_in_the_clutch_once(monkeypatch):
 def test_a_final_game_leaves_live_now(monkeypatch):
     a = open_page(monkeypatch, {"events": [event("in", 4, "12.0", 106, 105)]},
                   until("13.5", "Fox defensive rebound"))
-    assert a.subheader[0].value == "Spurs at Knicks"
+    assert "Spurs at Knicks" in bug(a)
     serve(monkeypatch, {"events": [event("post", 4, "0.0", 106, 107, "Final")]}, LOG)
     a.run()
-    assert not a.exception and "No game is in the clutch" in a.info[0].value
-    assert "Spurs at Knicks" not in [x.value for x in a.subheader]
+    assert not a.exception and "No game is in the clutch" in a.info[0].value and not bug(a)
 
 
 def test_the_last_play_says_who_scored(monkeypatch):
@@ -287,7 +303,7 @@ def test_a_finished_game_can_be_replayed(monkeypatch):
     assert not a.exception and a.subheader[0].value == "Spurs at Knicks, 106–107"
     assert a.slider(key="step_1").max == 15
     a.slider(key="step_1").set_value(10).run()
-    assert not a.exception and "13.5 left" in " ".join(x.value for x in a.markdown)
-    assert len(a.table[-1].value) == 10                                                  # every play so far
+    assert not a.exception and "13.5 left" in bug(a)
+    assert html(a, "cl-pbp")[0].count('class="cl-pr') == 10                             # every play so far
     a.toggle(key="replay_play").set_value(True).run()                                    # moves on by itself
     assert not a.exception and a.slider(key="step_1").value == 11

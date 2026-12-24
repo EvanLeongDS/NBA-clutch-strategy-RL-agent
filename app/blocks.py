@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from datetime import date
+from pathlib import Path
 
 import altair as alt
 import coaching
 import core
 import engine
 import pandas as pd
+import refresh
 import streamlit as st
 
 BLUE, ORANGE, GRAY, TEXT, TEXT_2 = "#257de0", "#f47230", "#9a9a9a", "#191919", "#666666"
@@ -45,8 +47,8 @@ def _network(version: float, code: int) -> engine.Network:
 
 
 @st.cache_data(max_entries=1)
-def _ratings(version: float):
-    return engine.load_ratings()
+def _ratings(where: str, version: float):
+    return engine.load_ratings(Path(where))
 
 
 def network() -> engine.Network:
@@ -55,9 +57,17 @@ def network() -> engine.Network:
     return _network(_changed("dqn.npz"), id(engine.Network))
 
 
+def ratings_version() -> str:
+    """Which ratings the pages read and when they were written: app/data, or the copy refresh.py keeps
+    current from ESPN once it has one."""
+    where = refresh.data_dir()
+    return f"{where}|{(where / 'side_models.json').stat().st_mtime}"           # written last, after the rest
+
+
 def ratings():
     """(players, teams, info)."""
-    return _ratings(_changed("side_models.json"))                # written last, after the ratings
+    where, version = ratings_version().split("|")
+    return _ratings(where, float(version))
 
 
 def day(iso: str) -> str:

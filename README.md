@@ -307,11 +307,29 @@ To use **Azure** (Blob Storage plus PostgreSQL Flexible Server, defined in Bicep
 
 ### Keeping the dashboard current
 
+**By itself.** While it runs, the dashboard brings player and team ratings, rosters and injuries up to date from ESPN's public feed, when it starts and every 3 hours after ([`app/refresh.py`](app/refresh.py)). It reads the games finished since the last full update (below), adds them to the same decayed counts that update keeps, and takes rosters and injuries from ESPN's team pages. Trades, debuts and injuries reach the pages without a new deployment, and nothing comes from stats.nba.com, which refuses most cloud servers. A refresh takes about 15 seconds for a day of games. Finished games are kept in a temporary folder and never asked for twice.
+
+Rebuilt this way over the season so far (Oct 20 to Dec 22, 437 games, from the same start), the ratings match those made from stats.nba.com:
+
+| What | ESPN against stats.nba.com |
+|---|---|
+| Games played | equal for all 450 players in both |
+| Shooting percentages by zone, free throws, shooting fouls drawn | median difference under 0.1 point; largest 2.2 points (one player's above-the-break 3s) |
+| Shots per game by zone, usage | median difference under 0.03; largest 0.28 (shots near the 5-foot line, which ESPN places in whole feet) |
+| Team ratings | within 0.009 on the log-odds scale |
+| What the network sees, each team's top five | largest difference 0.03, median 0.01 |
+
+- ESPN files the NBA Cup final under the regular season; it is left out, as stats.nba.com leaves it out. Heaves are left out too, for the same reason.
+- If ESPN is down, the pages keep the last ratings they have. When a newer full update ships with the app, the pages read it until the next refresh builds on it.
+- `CLUTCH_CACHE` sets the folder (default: `nba-clutch` in the system's temporary folder). `CLUTCH_REFRESH=0` turns the refresh off; the tests do.
+
+**In full.**
+
 ```bash
 python -m clutch.update             # about a minute on a normal day; then reload the page
 ```
 
-This brings player ratings, rosters and injuries up to today, so the lineup page lists the players each team has now, with trades and injuries included. It also adds the newest games to the team report and the coach rankings:
+This brings player ratings, rosters and injuries up to today from stats.nba.com and makes the counts the dashboard refreshes from. It is also the only way the newest games reach the team report and the coach rankings:
 
 | What | Source |
 |---|---|
@@ -323,7 +341,7 @@ This brings player ratings, rosters and injuries up to today, so the lineup page
 - Ratings carry on the same decayed counts as before: each new game counts in full and old ones fade. A test checks that this equals recomputing them from the first season.
 - Players listed as Out can still be picked, but a team's starting five skips them. A rostered player who has not played an NBA game yet has no rating and is not listed.
 - Basketball-Reference was the other candidate. It has no API, and its [bot policy](https://www.sports-reference.com/bot-traffic.html) limits automated requests, so it is not used.
-- Run it from your own computer: stats.nba.com often blocks requests from cloud servers. For the deployed dashboard, run it locally and then rebuild the image.
+- Run it from your own computer: stats.nba.com often blocks requests from cloud servers. The deployed dashboard needs it, and then a new image, only for the team report and coach rankings or for a new baseline; ratings, rosters and injuries keep current by themselves.
 
 ## Decision labels and the audit
 
@@ -359,7 +377,7 @@ src/clutch/eval/     validation gates, optimal-policy report, policy comparisons
 src/clutch/audit.py  label audit
 src/clutch/update.py this season's games, rosters and injuries for the dashboard
 app/                 Streamlit dashboard: live games, by lineup, by team, team report, coach rankings (reads
-                     only app/data/, and ESPN's feed for live games), Dockerfile
+                     app/data/, and ESPN's feed for live games and to keep ratings current), Dockerfile
 sql/                 schema, staging views, marts
 results/             reports and figures (RESULTS.md is the summary)
 infra/               Azure Bicep (data platform, dashboard hosting, Azure ML), training and sweep jobs, setup guide

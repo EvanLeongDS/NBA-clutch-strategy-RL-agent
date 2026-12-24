@@ -76,6 +76,8 @@ def test_side_and_table():
     q[15:] = 0.6, 0.7, 0.75
     t = engine.action_table(q, "A", "B")
     assert t.label.tolist() == ["Wait to foul B", "Foul whoever has it", "Defend"]
+    # behind, the wait also goes for the ball
+    assert engine.action_table(q, "A", "B", behind=True).label[0] == "Press, foul B if he gets it"
     assert t.behind_best.tolist() == pytest.approx([0, 0.05, 0.15])
 
 

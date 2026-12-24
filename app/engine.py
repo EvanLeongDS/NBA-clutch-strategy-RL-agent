@@ -31,6 +31,9 @@ LABELS = {
     "hold_star3": "Hold, then a 3 for {star}", "run_out": "Run out the clock", "timeout": "Call a timeout",
     "defend": "Defend", "foul": "Foul whoever has it", "foul_worst": "Wait to foul {worst}",
 }
+# foul_worst for a defense that is behind: the leader can run out the clock, so while it waits it also goes
+# for the ball (a steal, or a layup given up), and after 8 seconds it fouls whoever has it
+PRESS = "Press, foul {worst} if he gets it"
 NEAR_TIE = 0.005            # the network's own error is about this size
 MAX_MARGIN = 8              # margins it was trained on
 _BUMPS = np.linspace(np.log(1.0), np.log(121.0), 12)
@@ -130,9 +133,14 @@ class Network:
                      for x in (us, them))
 
 
-def action_table(q: np.ndarray, star: str, worst: str) -> pd.DataFrame:
+def label(action: str, star: str, worst: str, behind: bool = False) -> str:
+    """What an action is called; behind: the team that chooses trails."""
+    return (PRESS if behind and action == "foul_worst" else LABELS[action]).format(star=star, worst=worst)
+
+
+def action_table(q: np.ndarray, star: str, worst: str, behind: bool = False) -> pd.DataFrame:
     """Best action first; actions that are not allowed (NaN) are left out."""
     d = pd.DataFrame({"action": OFFENSE + DEFENSE, "win": q}).dropna()
-    d["label"] = [LABELS[a].format(star=star, worst=worst) for a in d.action]
+    d["label"] = [label(a, star, worst, behind) for a in d.action]
     d["behind_best"] = d.win.max() - d.win
     return d.sort_values("win", ascending=False, ignore_index=True)

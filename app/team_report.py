@@ -5,6 +5,7 @@ from __future__ import annotations
 import blocks
 import coaching
 import core
+import look
 import pandas as pd
 import streamlit as st
 
@@ -27,7 +28,9 @@ table = coaching.ranking(d, g, "team_id", info["close_games_per_82"])
 r, everyone = table.loc[tid], len(table)
 span = first if first == last else f"{first} to {last}"
 
-st.title(f"{me['name']} in the last two minutes")
+with st.container(horizontal=True, vertical_alignment="center", gap="medium"):     # the logo by the name
+    st.html(look.logo(look.team(tid), "cl-biglogo"), width="content")
+    st.title(f"{me['name']} in the last two minutes")
 own = g[g.team_id == tid].sort_values("game_date").coach.value_counts(sort=False)
 st.caption(f"{span}. Head coach{'es' if len(own) > 1 else ''}: "
            + ", ".join(f"{c} ({n} close games)" for c, n in own.items()) + ".")
@@ -79,16 +82,18 @@ blocks.costliest_table(d[d.team_id == tid], "report_playoffs")
 st.subheader("All 30 teams", anchor=False)
 st.caption("Ranked by decision-making. Click a column to sort by something else.")
 st.dataframe(pd.DataFrame({
-    "rank": table["rank"], "team": table.index.map(teams.name), "record": [
+    "rank": table["rank"], "logo": [look.team(i).logo for i in table.index],
+    "team": table.index.map(teams.name), "record": [
         f"{int(a)}–{int(b)}" for a, b in zip(table.won, table.lost, strict=True)],
     "vs. expected": table.above, "scored": table.pts_for, "allowed": table.pts_against,
     "right": 100 * table.right, "score": table.score, "how sure": table.p_above.map(coaching.verdict)}),
     hide_index=True, width="stretch", height=35 * 31 + 3, column_config={
-        c: st.column_config.NumberColumn(format=f, help=h) for c, f, h in (
+        "logo": st.column_config.ImageColumn("", width=40),
+        **{c: st.column_config.NumberColumn(format=f, help=h) for c, f, h in (
             ("vs. expected", "%+.1f", "Wins above expected in close games."),
             ("scored", "%.0f", "Points per 100 possessions."),
             ("allowed", "%.0f", "Points allowed per 100 possessions."),
             ("right", "%.0f%%", "Share of decisions within a quarter point of the best action."),
             ("score", "%+.2f", "Wins per 82 games from better or worse choices than the average coach's, "
-                               "pulled toward 0 when there are few games."))})
+                               "pulled toward 0 when there are few games."))}})
 blocks.explain(info)

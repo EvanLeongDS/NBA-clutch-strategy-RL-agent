@@ -11,6 +11,10 @@ Only the ratings move. The simulator and the network stay fit on completed seaso
 this season's games are kept in files of their own, so the held-out validation can still be reproduced.
 Ratings continue the same decayed counts as features/players.py: every new game counts in full and every
 old one fades a little more each day.
+
+Between two runs the dashboard keeps ratings, rosters and injuries current by itself from ESPN
+(app/refresh.py, starting from the counts this writes). This is still what adds games to the team report
+and coach rankings.
 """
 
 from __future__ import annotations

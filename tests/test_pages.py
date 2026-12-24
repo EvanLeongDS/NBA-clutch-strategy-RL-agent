@@ -1,8 +1,11 @@
 """Every dashboard page runs, using the data committed in app/data/."""
 
+import html
+import re
 import sys
 from pathlib import Path
 
+import pandas as pd
 import pytest
 
 pytest.importorskip("streamlit")
@@ -20,10 +23,17 @@ def best_action(a: AppTest) -> str:
     return a.subheader[0].value
 
 
+def shown(a: AppTest, side: int) -> pd.DataFrame:
+    """The five players shown on one side of the lineup page (0 ours, 1 theirs): player and role."""
+    box = [h.value for h in a.html if 'class="cl-lineup"' in h.value][side]
+    rows = re.findall(r'data-name="([^"]*)" data-role="([^"]*)"', box)
+    return pd.DataFrame([(html.unescape(n), html.unescape(r)) for n, r in rows], columns=["player", "role"])
+
+
 def test_lineup_page_follows_the_choices():
     a = page("lineups.py")
     assert not a.exception
-    them = a.dataframe[1].value
+    them = shown(a, 1)
     assert len(them) == 5 and best_action(a).startswith("Best Action: ")
     before = a.metric[0].value
     # another opponent: other players, someone else to foul and other odds (the best action itself can stay
@@ -31,7 +41,7 @@ def test_lineup_page_follows_the_choices():
     team = a.selectbox(key="Their_team")
     team.set_value(next(v for v in (1610612738, 1610612747) if v != team.value)).run()
     assert not a.exception
-    after = a.dataframe[1].value
+    after = shown(a, 1)
     assert set(after.player).isdisjoint(them.player) and a.metric[0].value != before
     weakest = after.player[after.role == "weakest FT"].item()
     assert weakest != them.player[them.role == "weakest FT"].item()
@@ -57,6 +67,21 @@ def test_only_the_chosen_teams_players_are_offered():
         assert len(five.value) == 5 and set(five.value) <= set(roster.index)
         assert not (roster.status[five.value] == "Out").any()  # injured players are offered, not preselected
     assert [m.label for m in a.multiselect] == ["Our five", "Their five"]
+
+
+def test_switching_sides_turns_the_moment_around():
+    a = page("lineups.py")
+    us, them = a.selectbox(key="Our_team").value, a.selectbox(key="Their_team").value
+    ours, theirs, win = shown(a, 0).player.tolist(), shown(a, 1).player.tolist(), a.metric[0].value
+    margin, ball = a.sidebar.slider[1].value, a.sidebar.radio[0].value
+    a.button(key="swap").click().run()
+    assert not a.exception
+    assert (a.selectbox(key="Our_team").value, a.selectbox(key="Their_team").value) == (them, us)
+    assert shown(a, 0).player.tolist() == theirs and shown(a, 1).player.tolist() == ours
+    assert a.sidebar.slider[1].value == -margin and a.sidebar.radio[0].value != ball
+    assert a.sidebar.radio[1].value == "Away"                   # we were at home
+    a.button(key="swap").click().run()                          # and back
+    assert a.selectbox(key="Our_team").value == us and a.metric[0].value == win
 
 
 def test_lineup_page_waits_for_five_players():

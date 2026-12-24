@@ -35,8 +35,11 @@ class Ratings:
         who = season_players(config.SEASONS[-1]) if who is None else who
         self.players = now.drop(columns=["team_id", "game_id"]).set_index("person_id").join(who, how="inner")
         self.through = (asof.game_date.iloc[0] - pd.Timedelta(days=1)).date()
-        t = players.team_ratings(pd.read_parquet(team_file))
+        tc = pd.read_parquet(team_file)
+        t = players.team_ratings(tc)
         self.teams = t[t.game_id == players.LATEST].set_index("team_id")[TEAM_COLS]
+        # the decayed counts behind these ratings, so newer games can be added to them (app/refresh.py)
+        self.counts, self.team_counts = asof, tc[tc.game_id == players.LATEST]
 
     def find(self, name: str) -> int:
         hit = self.players.index[self.players.name == name]
