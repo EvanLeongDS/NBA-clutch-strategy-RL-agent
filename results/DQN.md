@@ -8,9 +8,9 @@ One network that takes the game situation and both lineups, and returns the win 
 
 | Step | Result |
 |---|---|
-| 1. With league-average players it agrees with the exact solution in ≥ 95% of states, error < 1 pp | ✅ 96.7% to 97.9%, error 0.29 to 0.35 pp |
-| 2a. Up 3 late, it fouls their worst free-throw shooter in particular | ⚠️ partly: in 55% to 86% of those states (exact answer: 79% to 88%); when it fouls, it is always him |
-| 2b. Down 3, a better 3-point shooter makes it value the 3 more | ⚠️ partly: by +0.01 to +0.45 pp; the exact answer moves by +0.74 pp |
+| 1. With league-average players it agrees with the exact solution in ≥ 95% of states, error < 1 pp | ✅ 97.9% to 98.1%, error 0.32 to 0.36 pp |
+| 2a. Up 3 late, it fouls their worst free-throw shooter in particular | ❌ in 0% to 0% of those states (exact answer: 23% to 23%); when it fouls, it is always him |
+| 2b. Down 3, a better 3-point shooter makes it value the 3 more | ❌ by -0.01 to +0.27 pp; the exact answer moves by +0.73 pp |
 | 3. Unusual lineups are flagged, and it is less accurate on them | ✅ |
 
 "Agrees" means its choice is within 0.25 points of win probability of the best one. Many states have several choices that are equal for practical purposes, so the share with exactly the same action is lower (next table). A "clear" decision is one where the best action leads by at least 1 point.
@@ -21,12 +21,12 @@ The real matchups come from 24 games of 2025-26 that were not trained on and not
 
 | Seed | Matchups | Same action | Within 0.25 pp of the best | Clear decisions right | Win probability lost per decision | Win-probability error, mean / 99th percentile |
 |---|---|---|---|---|---|---|
-| 0 | league-average players | 77.6% | 97.3% | 99.5% | 0.023 pp | 0.35 / 1.47 pp |
-| 0 | 24 unseen real matchups | 74.2% | 95.5% | 98.9% | 0.038 pp | 0.51 / 2.69 pp |
-| 1 | league-average players | 77.6% | 96.7% | 99.3% | 0.030 pp | 0.29 / 1.35 pp |
-| 1 | 24 unseen real matchups | 75.2% | 95.8% | 99.3% | 0.036 pp | 0.52 / 2.81 pp |
-| 2 | league-average players | 79.5% | 97.9% | 99.5% | 0.019 pp | 0.32 / 1.43 pp |
-| 2 | 24 unseen real matchups | 75.9% | 96.4% | 99.4% | 0.030 pp | 0.52 / 3.34 pp |
+| 0 | league-average players | 83.6% | 98.1% | 99.6% | 0.016 pp | 0.36 / 1.54 pp |
+| 0 | 24 unseen real matchups | 77.8% | 95.6% | 99.4% | 0.034 pp | 0.55 / 2.98 pp |
+| 1 | league-average players | 82.9% | 98.0% | 99.4% | 0.017 pp | 0.32 / 1.62 pp |
+| 1 | 24 unseen real matchups | 78.6% | 96.5% | 99.1% | 0.029 pp | 0.51 / 2.70 pp |
+| 2 | league-average players | 83.5% | 97.9% | 99.5% | 0.019 pp | 0.36 / 1.58 pp |
+| 2 | 24 unseen real matchups | 78.6% | 95.5% | 99.2% | 0.035 pp | 0.48 / 2.64 pp |
 
 Seed 0 is the one in the dashboard, chosen before any results.
 
@@ -38,9 +38,9 @@ Seed 0 is the one in the dashboard, chosen before any results.
 
 | Opponent's lineup | Up 3, last 24 s: fouls him (DQN / exact) | Behind, last 40 s: fouls him (DQN / exact) | Up 3, 10 s: fouling him beats defending by (exact) |
 |---|---|---|---|
-| typical five | 55% / 79% | 70% / 74% | +1.2 pp |
-| with Oso Ighodaro (53% FT) | 56% / 85% | 70% / 77% | +1.3 pp |
-| with the same player at 45% FT | 59% / 88% | 70% / 78% | +1.4 pp |
+| typical five | 0% / 23% | 73% / 74% | +0.1 pp |
+| with Oso Ighodaro (53% FT) | 0% / 23% | 75% / 77% | +0.2 pp |
+| with the same player at 45% FT | 0% / 23% | 75% / 78% | +0.2 pp |
 
 Whenever the network fouls up 3, it fouls their worst free-throw shooter. Where it falls short is how often it fouls: from 14 to 20 seconds it defends in some states where the exact answer fouls. These are close calls, worth about 0.2 points of win probability each (the foul has to come before the offense shoots, and with that much time it often does not). Against the typical five they cost seed 0 0.06 points per state from 3 to 24 seconds, and seeds 1 and 2 0.03. With 3 to 13 seconds left it fouls in every state, as it should.
 
@@ -48,11 +48,11 @@ Whenever the network fouls up 3, it fouls their worst free-throw shooter. Where 
 
 | Our lineup | Best 3 minus best 2, points of win probability: exact | seed 0 | seed 1 | seed 2 | How often a 3 is best: exact | seed 0 | seed 1 | seed 2 |
 |---|---|---|---|---|---|---|---|---|
-| typical five | +1.88 | +2.23 | +1.73 | +1.87 | 100% | 100% | 79% | 98% |
-| same five, star shoots 3s worse by 5 points | +1.52 | +2.20 | +1.51 | +1.75 | 100% | 100% | 34% | 90% |
-| same five, star shoots 3s better by 5 points | +2.26 | +2.20 | +1.96 | +1.98 | 100% | 100% | 100% | 100% |
-| star is Jamal Murray (39% above the break) | +2.04 | +2.28 | +1.97 | +2.07 | 100% | 100% | 100% | 99% |
-| star is Alperen Sengun (31% above the break) | +1.62 | +2.16 | +1.76 | +1.80 | 100% | 99% | 73% | 96% |
+| typical five | +1.87 | +1.84 | +2.03 | +2.22 | 100% | 99% | 95% | 97% |
+| same five, star shoots 3s worse by 5 points | +1.52 | +1.84 | +1.93 | +2.18 | 100% | 99% | 87% | 99% |
+| same five, star shoots 3s better by 5 points | +2.25 | +1.82 | +2.21 | +2.32 | 100% | 99% | 100% | 97% |
+| star is Jamal Murray (39% above the break) | +2.03 | +1.91 | +2.00 | +2.46 | 100% | 99% | 90% | 100% |
+| star is Alperen Sengun (31% above the break) | +1.61 | +2.00 | +2.08 | +2.35 | 100% | 100% | 98% | 100% |
 
 **This is the network's weak spot.** It knows how good a 3 is in general, but hardly reacts to who takes it. The likely reason is noise: it learns from wins and losses, and a star who shoots 5 points better is worth less than one point of win probability here, which takes a huge number of games to notice. When we are down 3, read the dashboard's 3-or-2 advice as the answer for that score and clock, not as a judgment of the shooter.
 
@@ -64,9 +64,9 @@ A lineup is flagged when it is further from the training lineups than 99% of the
 
 | Lineups | Matchups | Flagged | Win probability lost per decision | Win-probability error |
 |---|---|---|---|---|
-| Real, unseen games | 24 | 1 | 0.039 pp | 0.51 pp |
-| Invented, not flagged | 28 | 0 | 0.051 pp | 0.50 pp |
-| Invented, flagged | 4 | 4 | 0.217 pp | 1.38 pp |
+| Real, unseen games | 24 | 1 | 0.035 pp | 0.56 pp |
+| Invented, not flagged | 28 | 0 | 0.040 pp | 0.54 pp |
+| Invented, flagged | 4 | 4 | 0.058 pp | 0.93 pp |
 
 ## Settings
 

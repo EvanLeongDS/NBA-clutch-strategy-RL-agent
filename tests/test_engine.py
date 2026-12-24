@@ -60,6 +60,11 @@ def test_same_values_as_the_network(nets, dueling):
         got = app.values(now, sides[i], sides[j])
         assert (np.isnan(got) == ~mask[0]).all()
         assert np.allclose(got[mask[0]], want[mask[0]], atol=1e-5)
+    many = [engine.Situation(t, m, p, False, 0, 1, 2, 1)
+            for t in (1, 30, 90) for m in (-2, 0, 3) for p in (0, 1)]
+    both = app.values_many(many, sides[0], sides[1])
+    one = np.array([app.values(s, sides[0], sides[1]) for s in many])
+    assert np.allclose(both, one, atol=1e-6, equal_nan=True)                         # in one pass, the same
 
 
 def test_side_and_table():

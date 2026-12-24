@@ -12,6 +12,12 @@ import numpy as np
 import pandas as pd
 from matchup import PLAYER_COLS, TEAM_COLS
 
+try:    # the network's matrices are small: one thread is faster, and many times faster on a busy machine
+    from threadpoolctl import threadpool_limits
+    threadpool_limits(1, user_api="blas")
+except ImportError:
+    pass
+
 DATA = Path(__file__).resolve().parent / "data"
 M = 15
 OFFENSE = ("first_look", "shoot2", "shoot3", "rim", "mid", "corner3", "above3", "star2", "star3",
@@ -94,18 +100,28 @@ class Network:
 
     def values(self, s: Situation, us: np.ndarray, them: np.ndarray) -> np.ndarray:
         """Win probability per action (NaN = not allowed)."""
-        z = self.z
-        x = encode(s, *(((v - z["mean"]) / z["std"]).astype(np.float32) for v in (us, them)))
-        if z.get("cross", False):            # the clock inputs again, for this margin and side of the ball
-            clock, margin = x[: len(_BUMPS) + 5], x[len(_BUMPS) + 5: len(_BUMPS) + 5 + 2 * M + 1]
-            where = np.concatenate([margin * s.has_ball, margin * (not s.has_ball)])
-            x = np.concatenate([x, np.outer(where, clock).ravel()])
-        for i in range(self.depth):
-            x = np.maximum(z[f"w{i}"] @ x + z[f"b{i}"], 0.0)
-        ok, d = legal(s), self.depth
-        a = z[f"w{d + 1}"] @ x + z[f"b{d + 1}"]
+        return self.values_many([s], us, them)[0]
+
+    def values_many(self, ss: list[Situation], us: np.ndarray, them: np.ndarray) -> np.ndarray:
+        """values() of several situations with the same two lineups, in one pass: (situations, actions)."""
+        z, d = self.z, self.depth
+        us_z, them_z = (((v - z["mean"]) / z["std"]).astype(np.float32) for v in (us, them))
+        rows = []
+        for s in ss:
+            x = encode(s, us_z, them_z)
+            if z.get("cross", False):        # the clock inputs again, for this margin and side of the ball
+                clock, margin = x[: len(_BUMPS) + 5], x[len(_BUMPS) + 5: len(_BUMPS) + 5 + 2 * M + 1]
+                where = np.concatenate([margin * s.has_ball, margin * (not s.has_ball)])
+                x = np.concatenate([x, np.outer(where, clock).ravel()])
+            rows.append(x)
+        x = np.stack(rows)
+        for i in range(d):
+            x = np.maximum(x @ z[f"w{i}"].T + z[f"b{i}"], 0.0)
+        ok = np.stack([legal(s) for s in ss])
+        a = x @ z[f"w{d + 1}"].T + z[f"b{d + 1}"]
         if z["dueling"]:
-            a = (z[f"w{d}"] @ x + z[f"b{d}"])[0] + a - a[ok].mean()
+            mean = (a * ok).sum(1, keepdims=True) / ok.sum(1, keepdims=True)
+            a = (x @ z[f"w{d}"].T + z[f"b{d}"])[:, :1] + a - mean
         return np.where(ok, 1 / (1 + np.exp(-a.astype(float))), np.nan)
 
     def unusual(self, us: np.ndarray, them: np.ndarray) -> tuple[bool, bool]:

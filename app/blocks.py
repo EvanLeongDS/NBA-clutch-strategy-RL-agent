@@ -40,7 +40,7 @@ def _changed(name: str) -> float:
 
 
 @st.cache_resource(max_entries=1)
-def _network(version: float) -> engine.Network:
+def _network(version: float, code: int) -> engine.Network:
     return engine.Network()
 
 
@@ -50,7 +50,9 @@ def _ratings(version: float):
 
 
 def network() -> engine.Network:
-    return _network(_changed("dqn.npz"))
+    """The class is part of the key too: after an edit to engine.py, a running dashboard builds the network
+    again instead of handing out one of the old class."""
+    return _network(_changed("dqn.npz"), id(engine.Network))
 
 
 def ratings():

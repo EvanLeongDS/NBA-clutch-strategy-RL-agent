@@ -85,12 +85,21 @@ def _choices(job) -> dict:
     for n in names:
         rules[n] = dqn.policy_rules(*dqn.load(n), a, b, 60)
     out = {}
+    q = np.nan_to_num(s.Q_def[3:25, :, 0, M + 3, 0], nan=-1.0)       # [t 3-24, action, fo, ts, to]
+    t = np.broadcast_to(np.arange(3, 25)[:, None, None, None], q[:, 0].shape).ravel()
+    to = np.broadcast_to(np.arange(q.shape[-1]), q[:, 0].shape).ravel()
+    q = np.moveaxis(q, 1, -1).reshape(-1, q.shape[1])
+    best, late = q.max(1), t <= 9
+    exact_fouls = np.isin(q.argmax(1), (1, 2))
     for n, (_, dfn) in rules.items():       # we defend with no foul to give, up 3 late or behind
         up3 = dfn[3:25, 0, M + 3, 0].ravel()
         down = dfn[3:41, 0, M - 6: M, 0].ravel()
         f = [np.isin(x, (1, 2)) for x in (up3, down)]
+        cost = 100 * (best - q[np.arange(len(q)), up3])               # points of win probability
         out[n] = {"up3_foul": f[0].mean(), "up3_him": (up3 == 2).mean(), "down_foul": f[1].mean(),
-                  "down_him": (down == 2).mean()}
+                  "down_him": (down == 2).mean(), "up3_late_foul": f[0][late & exact_fouls].mean(),
+                  "up3_cost": cost.mean(), "up3_cost_max": cost.max(), "up3_cost_t": t[cost.argmax()],
+                  "up3_cost_no_timeouts": cost[to == 0].sum() / max(cost.sum(), 1e-12)}
     q = s.Q_def[10, :, 0, M + 3, 0, 0, 1, 1]
     out["gain_up3_10s"] = {d: float(100 * (q[i] - q[0])) for i, d in enumerate(DEF2)}
     return {k: {a: float(b) for a, b in v.items()} for k, v in out.items()}
@@ -296,7 +305,8 @@ def tables(out: dict) -> dict[str, list[str]]:
 
 def verdicts(out: dict) -> dict[str, str]:
     """Each step of the ladder, for every seed at once: yes, no, or partly (3s: right direction, but less than
-    half the size it should be; fouls: always the right player, but not often enough)."""
+    half the size it should be; fouls up 3: fouls in the last 9 seconds where it should, but does not wait for
+    their worst free-throw shooter as often as the exact answer)."""
     g = [out["grades"][n]["average"] for n in out["names"]]
     foul, three = out["edge"]["foul"], out["edge"]["three"]
     worse, better = (next(v for k, v in three.items() if f"3s {w} by" in k) for w in ("worse", "better"))
@@ -306,10 +316,12 @@ def verdicts(out: dict) -> dict[str, str]:
     size = min(moves[n] for n in out["names"]) / moves["exact"]
     yes = lambda ok: "yes" if ok else "no"                                                 # noqa: E731
     each = [v[n] for v in foul.values() for n in out["names"]]
+    exact = [v["exact"] for v in foul.values() for _ in out["names"]]
     return {
         "tabular": yes(all(x["within_tie"] >= 0.95 and x["error_pp"] < 1 for x in g)),
-        "foul": "yes" if all(x["up3_him"] > 0.8 for x in each) else "partly"
-        if all(x["up3_him"] >= 0.95 * x["up3_foul"] for x in each) else "no",
+        "foul": "yes" if all(x["up3_him"] >= 0.8 * e["up3_him"] and x["up3_late_foul"] >= 0.9
+                             for x, e in zip(each, exact, strict=True)) else "partly"
+        if all(x["up3_late_foul"] >= 0.9 for x in each) else "no",
         "three": "yes" if size > 0.5 else "partly" if size > 0 else "no",
         "support": yes(err[True] > err[False])}
 
@@ -330,6 +342,14 @@ def write(out: dict) -> None:
     him_exact = span([x["exact"]["up3_him"] for x in out["edge"]["foul"].values()],
                      lambda x: f"{100 * x:.0f}%")
     moved = span([move(n) for n in out["names"]], "{:+.2f}".format)
+    him_vals = [x[n]["up3_him"] for x in out["edge"]["foul"].values() for n in out["names"]]
+    late = span([x[n]["up3_late_foul"] for x in out["edge"]["foul"].values() for n in out["names"]],
+                lambda x: f"{100 * x:.0f}%")
+    typical = out["edge"]["foul"]["typical five"]
+    cost = [typical[n]["up3_cost"] for n in out["names"]]
+    worst = max(out["names"], key=lambda n: typical[n]["up3_cost_max"])
+    no_to = np.mean([typical[n]["up3_cost_no_timeouts"] for n in out["names"]])
+    tail = ", and most of the cost comes when the offense has no timeouts left" if no_to > 0.5 else ""
     lines = f"""# The DQN (week 6)
 
 One network that takes the game situation and both lineups, and returns the win probability of every \
@@ -348,7 +368,8 @@ the dashboard react to each change of player.
 | 1. With league-average players it agrees with the exact solution in ≥ 95% of states, error < 1 pp | \
 {mark[v['tabular']]} {agree}, error {error} pp |
 | 2a. Up 3 late, it fouls their worst free-throw shooter in particular | \
-{mark[v['foul']]} in {him} of those states (exact answer: {him_exact}); when it fouls, it is always him |
+{mark[v['foul']]} waits for him in {him} of those states (exact answer: {him_exact}); with 9 seconds or \
+less it fouls in {late} of the states where the exact answer does |
 | 2b. Down 3, a better 3-point shooter makes it value the 3 more | \
 {mark[v['three']]} by {moved} pp; the exact answer moves by {move('exact'):+.2f} pp |
 | 3. Unusual lineups are flagged, and it is less accurate on them | {mark[v['support']]} |
@@ -373,12 +394,17 @@ Seed 0 is the one in the dashboard, chosen before any results.
 
 {chr(10).join(t['foul'])}
 
-Whenever the network fouls up 3, it fouls their worst free-throw shooter. Where it falls short is how \
-often it fouls: from 14 to 20 seconds it defends in some states where the exact answer fouls. These are \
-close calls, worth about 0.2 points of win probability each (the foul has to come before the offense \
-shoots, and with that much time it often does not). Against the typical five they cost seed 0 0.06 points \
-per state from 3 to 24 seconds, and seeds 1 and 2 0.03. With 3 to 13 seconds left it fouls in every \
-state, as it should.
+Up 3, the exact answer fouls at once with a few seconds left and, with a little more time, waits for \
+their worst free-throw shooter: the defense gives the offense up to 8 seconds to get him the ball, then \
+fouls whoever has it. The network {"never waits for him" if max(him_vals) == 0 else "rarely waits for him"}; \
+when it fouls, it fouls whoever has the ball. Against the typical five its choices up 3 cost \
+{cost[0]:.2f} points of win probability per state from 3 to 24 seconds for seed 0, and \
+{" and ".join(f"{c:.2f}" for c in cost[1:])} for {" and ".join(f"seed {i}" for i in range(1, len(cost)))}. \
+The costliest single state loses {typical[worst]["up3_cost_max"]:.1f} points, with \
+{typical[worst]["up3_cost_t"]:.0f} seconds left\
+{tail}. \
+The training game agrees with the exact solver in these states \
+([tests/test_sim2.py](../tests/test_sim2.py)), so the gap is the network's.
 
 **Our shooter, down 3.** 5 to 60 seconds left. The first two changes touch only the star's 3-point \
 percentages; the last two swap in a real player with all his other skills.

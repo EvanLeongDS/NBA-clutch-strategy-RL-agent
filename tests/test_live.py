@@ -34,6 +34,16 @@ def until(clock: str, text: str) -> dict:
     return {**LOG, "plays": LOG["plays"][: i + 1]}
 
 
+def overtime() -> dict:
+    """The log with an overtime made up of three of its own plays: a miss, the rebound and the tip-in."""
+    plays = LOG["plays"]
+    pick = lambda text: next(p for p in plays if text in p["text"])                         # noqa: E731
+    ot = [{**pick(text), "period": {"number": 5}, "clock": {"displayValue": clock}, "homeScore": home}
+          for text, clock, home in (("Brunson misses 30-foot", "4:31", 107),
+                                    ("Anunoby offensive", "4:29", 107), ("Anunoby makes tip", "4:28", 109))]
+    return {**LOG, "plays": plays + ot}
+
+
 def event(state: str, period: int, clock: str, away: int, home: int, detail: str = "") -> dict:
     team = lambda i, side, pts: {"homeAway": side, "score": str(pts),                       # noqa: E731
                                  "team": {"id": i, "displayName": NAMES[i]}}
@@ -185,20 +195,69 @@ def test_the_page_warns_about_the_last_seconds(monkeypatch):
 def test_the_page_says_so_when_nobody_can_decide(monkeypatch):
     a = open_page(monkeypatch, {"events": [event("in", 4, "11.1", 106, 105)]},
                   until("11.1", "blocks De'Aaron Fox"))
-    assert not a.exception and "The shot is off" in a.info[0].value
+    assert not a.exception and "The shot is off" in a.caption[1].value
     a = open_page(monkeypatch, {"events": [event("in", 4, "2.0", 106, 107)]},
                   until("2.3", "Anunoby offensive rebound"))
-    assert not a.exception and "play log is behind" in a.info[0].value
+    assert not a.exception and "play log is behind" in a.caption[1].value
 
 
-def test_the_page_waits_for_a_clutch_game(monkeypatch):
+def test_the_page_waits_for_a_clutch_game_on_the_scoreboard(monkeypatch):
     a = open_page(monkeypatch, {"events": [event("in", 2, "5:00", 50, 40), event("pre", 0, "0.0", 0, 0)]})
+    assert not a.exception and a.radio(key="live_mode").value == "Today's scoreboard"
+    assert len(a.table[0].value) == 2 and not a.info
+    a.radio(key="live_mode").set_value("Live now").run()
     assert not a.exception and "No game is in the clutch" in a.info[0].value
-    assert "1 is being played" in a.info[0].value and len(a.table[0].value) == 2
+    assert "1 is being played" in a.info[0].value
     a = open_page(monkeypatch, {"events": [event("in", 4, "3:10", 98, 101, "3:10 - 4th")]})
     assert not a.exception and "Getting close: Spurs at Knicks" in a.info[0].value
     a = open_page(monkeypatch, None)
     assert not a.exception and "does not answer" in a.warning[0].value
+
+
+def serve(monkeypatch, scoreboard, summary):
+    monkeypatch.setattr(live, "get", lambda path, **params: scoreboard if path == "scoreboard" else summary)
+    st.cache_data.clear()
+
+
+def test_the_scoreboard_switches_to_a_game_in_the_clutch_once(monkeypatch):
+    a = open_page(monkeypatch, {"events": [event("in", 4, "3:10", 98, 101, "3:10 - 4th")]})
+    assert a.radio(key="live_mode").value == "Today's scoreboard"
+    serve(monkeypatch, {"events": [event("in", 4, "12.0", 106, 105)]}, until("13.5", "Fox defensive rebound"))
+    a.run()
+    assert not a.exception and a.radio(key="live_mode").value == "Live now"
+    assert "Spurs at Knicks" in a.toast[0].value and a.subheader[0].value == "Spurs at Knicks"
+    a.radio(key="live_mode").set_value("Today's scoreboard").run()                       # going back sticks
+    a.run()
+    assert not a.exception and a.radio(key="live_mode").value == "Today's scoreboard"
+
+
+def test_a_final_game_leaves_live_now(monkeypatch):
+    a = open_page(monkeypatch, {"events": [event("in", 4, "12.0", 106, 105)]},
+                  until("13.5", "Fox defensive rebound"))
+    assert a.subheader[0].value == "Spurs at Knicks"
+    serve(monkeypatch, {"events": [event("post", 4, "0.0", 106, 107, "Final")]}, LOG)
+    a.run()
+    assert not a.exception and "No game is in the clutch" in a.info[0].value
+    assert "Spurs at Knicks" not in [x.value for x in a.subheader]
+
+
+def test_the_last_play_says_who_scored(monkeypatch):
+    a = open_page(monkeypatch, {"events": [event("in", 4, "2.1", 106, 107)]}, until("2.1", "tip shot"))
+    text = " ".join(x.value for x in a.caption)
+    assert not a.exception and "Last play: OG Anunoby makes tip shot (Knicks +2)." in text
+    a = open_page(monkeypatch, {"events": [event("in", 4, "13.5", 106, 105)]},
+                  until("13.5", "Fox defensive rebound"))
+    text = " ".join(x.value for x in a.caption)
+    assert "Last play: De'Aaron Fox defensive rebound. No points. Last score: " in text and "Spurs +" in text
+
+
+def test_overtime_is_followed_from_its_first_play(monkeypatch):
+    ms = live.moments(overtime())
+    assert ms[-1].period == 5 and ms[-1].clock == 268 and ms[-1].timeouts == {SAS: 2, NYK: 2}
+    assert live.scoring(ms, ms[-2].n, ms[-1].n)[0][1:] == (NYK, 2)
+    a = open_page(monkeypatch, {"events": [event("in", 5, "4:28", 106, 109, "4:28 - OT")]}, overtime())
+    assert not a.exception and a.radio(key="live_mode").value == "Live now"
+    assert "OT" in a.caption[1].value and "starts again with 2:00 left" in a.caption[1].value
 
 
 def test_a_finished_game_can_be_replayed(monkeypatch):

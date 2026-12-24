@@ -127,7 +127,7 @@ def test_optimal_beats_every_fixed_policy(prm, solved):
 @pytest.mark.parametrize("state", [
     (20, -2, 0, 0, 0, 1, 1, 0), (7, -3, 0, 0, 1, 0, 2, 1), (30, 0, 0, 1, 0, 2, 0, 0),
     (9, 3, 1, 0, 1, 1, 1, 0), (25, -1, 1, 1, 0, 0, 2, 0), (3, -1, 0, 0, 0, 1, 0, 0),
-    (5, 2, 1, 0, 0, 1, 1, 0), (3, 3, 1, 0, 0, 0, 1, 1)])
+    (5, 2, 1, 0, 0, 1, 1, 0), (3, 3, 1, 0, 0, 0, 1, 1), (12, 3, 1, 0, 0, 1, 0, 0)])
 def test_monte_carlo_matches_exact_values(prm, solved, state):
     from clutch.sim.vec_env import States, VecGame
     s, a, b = solved

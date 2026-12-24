@@ -324,7 +324,14 @@ class Advisor:
         It only switches when another action is better by more than the network's own error."""
         rows, now, star, worst = [], None, *self.names(m, team)
         label = [engine.LABELS[a].format(star=star, worst=worst) for a in engine.OFFENSE + engine.DEFENSE]
-        for t in range(int(np.clip(np.floor(m.clock), 1, SECONDS)), 0, -1):
+        ts = range(int(np.clip(np.floor(m.clock), 1, SECONDS)), 0, -1)
+        new = [k for k in (self._key(m, team, t) for t in ts) if k not in self.q]
+        if new:                                         # every second still to come, in one pass
+            _, opp, mine, theirs, _ = new[0]
+            us, them = self.side(team, mine)[0], self.side(opp, theirs)[0]
+            q = self.net.values_many([k[-1] for k in new], us, them)
+            self.q.update(zip(new, q, strict=True))
+        for t in ts:
             q = self.values(m, team, t)
             best = int(np.nanargmax(q))
             if now is None or np.isnan(q[now]) or q[best] - q[now] > engine.NEAR_TIE:

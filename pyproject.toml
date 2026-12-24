@@ -19,7 +19,7 @@ dependencies = [
 [project.optional-dependencies]
 azure = ["azure-storage-blob>=12.19", "azure-identity>=1.15"]
 dev = ["pytest>=8", "ruff>=0.5"]
-dashboard = ["streamlit>=1.69"]
+dashboard = ["streamlit>=1.69", "threadpoolctl>=3"]
 # Phase 2. On Linux add --extra-index-url https://download.pytorch.org/whl/cpu for the small CPU build.
 rl = ["torch>=2.4", "gymnasium>=1.0", "stable-baselines3>=2.4", "lightgbm>=4.3", "scikit-learn>=1.4",
       "mlflow-skinny>=2.16"]
