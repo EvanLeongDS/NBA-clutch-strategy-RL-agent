@@ -30,7 +30,6 @@ LIVE, BOARD, REPLAY = "Live now", "Today's scoreboard", "Replay a finished game"
 STYLE = ("<style>[class*='st-key-notes_'] {min-height: 7rem} .st-key-playline {min-height: 2.8rem} "
          "[class*='st-key-options_'] {min-height: 13rem} [class*='st-key-floor_'] {min-height: 8.6rem} "
          "[data-testid='stStatusWidget'] {visibility: hidden}</style>")
-TOO_LATE = 6                   # seconds: below this the network is above what real teams managed (see show)
 FEED_ERRORS = (requests.RequestException, ValueError, KeyError, TypeError)
 
 
@@ -294,14 +293,6 @@ def show(g: live.Game, ad: live.Advisor, states: list[live.Moment], ms: list[liv
     for col, t in zip(st.columns(len(pick), gap="medium"), pick, strict=True):
         with col, st.container(key=f"card_{t}"):
             card(ad, now, before, t, name[t], roster or {}, color[t])
-    # under the numbers, so that they do not move when it shows up
-    behind = -now.margin(now.ball)
-    late = (behind == 1 and now.clock < TOO_LATE) or (behind == 2 and now.clock < 1.5)
-    slot("warning", "With this little time left, read the team with the ball's chances as an upper bound. "
-         "Down 1 with 3.5 to 5.5 seconds left, the network says about 37% if it plays its best, but real "
-         "teams won 25% of the time. Down 1 or 2 with under 1.5 seconds left it says about 14%, and they won "
-         "4%. Part of the gap is better choices (a timeout, a drive to the rim), part is the simulator, "
-         "which lets a team call a timeout at once." if late else "")
     chart_team = pick[0] if len(pick) == 1 else g.home
     timeline(ad, logged or ms, chart_team, name[chart_team], color[chart_team])
     log(ad, states, logged or ms, g)
@@ -509,7 +500,7 @@ def scores() -> None:
 
 
 # ------------------------------------------------------------------------------- replay
-def replay_view(g: live.Game, summary: dict, playing: bool) -> None:
+def replay_view(g: live.Game, summary: dict, playing: bool, follow: str) -> None:
     states, ms = parsed(summary)
     if not ms:
         st.info("This game was never within 6 points in the last two minutes. Pick a closer one.")
@@ -521,7 +512,7 @@ def replay_view(g: live.Game, summary: dict, playing: bool) -> None:
         step = st.slider("Play", 1, len(ms), 1, key=key)
     else:
         step = 1
-    show(g, advisor(g, summary), states, ms[:step], follow_menu(g), tag="Replay", roster=live.roster(summary))
+    show(g, advisor(g, summary), states, ms[:step], follow, tag="Replay", roster=live.roster(summary))
 
 
 def replay() -> None:
@@ -542,14 +533,15 @@ def replay() -> None:
         picked = st.selectbox("Game, closest first", list(games), format_func=label,
                               key=f"replay_game_{when}")
         playing = st.toggle("Play it", key="replay_play", help=f"One play every {PLAY_SPEED} seconds.")
+        follow = follow_menu(games[picked])      # here, with the other controls, so the cards start higher
     summary = fetch(_summary, picked, 0)
     if summary is None:
         st.warning("ESPN has no play-by-play for this game.")
         return
-    st.subheader(label(picked), anchor=False)
-    st.caption(f"{blocks.day(when.isoformat())}. Players are rated as of today, not as of that night.")
+    st.subheader(f"{label(picked)} · {blocks.day(when.isoformat())}", anchor=False)
     paint(games[picked])
-    st.fragment(run_every=PLAY_SPEED if playing else None)(replay_view)(games[picked], summary, playing)
+    view = st.fragment(run_every=PLAY_SPEED if playing else None)(replay_view)
+    view(games[picked], summary, playing, follow)
 
 
 ss = st.session_state
@@ -579,4 +571,8 @@ st.caption(
     "add up to 100%.")
 st.caption(
     "**What to keep in mind.** The feed is unofficial and runs behind the arena, often by more than a TV "
-    "broadcast. The network's own error is about half a point, so smaller differences mean nothing.")
+    "broadcast. The network's own error is about half a point, so smaller differences mean nothing. In the "
+    "last few seconds it overrates the team with the ball: down 1 with 3.5 to 5.5 seconds left it says about "
+    "37%, and real teams won 25%.")
+if mode == REPLAY:
+    st.caption("**Replays.** Players are rated as of today, not as of the night of the game.")

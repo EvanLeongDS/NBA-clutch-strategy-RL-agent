@@ -36,21 +36,30 @@ st.caption(f"{span}. Head coach{'es' if len(own) > 1 else ''}: "
            + ", ".join(f"{c} ({n} close games)" for c, n in own.items()) + ".")
 
 st.subheader("How well they play", anchor=False)
-place = lambda col, up=True: int(table[col].rank(ascending=not up, method="min")[tid])       # noqa: E731
-played = int(r.won + r.lost)
-with st.container(horizontal=True, gap="large"):
-    st.metric("Record in close games", f"{int(r.won)}–{int(r.lost)}", width="content",
-              help="Games within 6 points with 2:00 left in the 4th quarter.")
-    st.metric("Wins above expected", blocks.signed(r.above, 1), width="content",
-              help="Expected wins come from the score, the clock and who had the ball at 2:00, with two "
-                   "average teams from there.")
-    st.metric("Points per 100 possessions", f"{r.pts_for:.0f}", width="content")
-    st.metric("Points allowed per 100", f"{r.pts_against:.0f}", width="content")
-pts, poss = g.pts_for.sum(), g.poss_for.sum()
-st.caption(f"Rank among the {everyone} teams: {place('above')} in wins above expected, {place('pts_for')} in "
-           f"scoring and {place('pts_against', False)} in defense (1 is best). The league scores "
-           f"{100 * pts / poss:.0f} per 100 possessions in these minutes. Close games are full of luck: wins "
-           "above expected barely carry over from one season to the next.")
+league = 100 * g.pts_for.sum() / g.poss_for.sum()      # points per 100 possessions, scored and allowed
+won = 100 * table.won / (table.won + table.lost).clip(lower=1)
+
+
+def among(col: pd.Series) -> dict:
+    """The other teams' values, for the strips."""
+    return {teams.short[i]: float(col[i]) for i in table.index if i != tid}
+
+
+st.html(look.rates([       # each with its rank and a strip of all the teams, better to the right
+    {"label": "Record in close games", "value": won[tid], "avg": 50.0, "others": among(won), "fmt": ".0f",
+     "suffix": "%", "text": f"{int(r.won)}–{int(r.lost)}", "chip": f"{won[tid]:.0f}% won", "gap": "+.0f",
+     "help": "Games within 6 points with 2:00 left in the 4th quarter. The rank and the strip go by the "
+             "share won."},
+    {"label": "Wins above expected", "value": r.above, "avg": 0.0, "others": among(table.above),
+     "text": blocks.signed(r.above, 1), "chip": f"{'above' if r.above > 0 else 'below'} expected",
+     "help": "Expected wins come from the score, the clock and who had the ball at 2:00, with two average "
+             "teams from there. Close games are full of luck: wins above expected barely carry over from "
+             "one season to the next."},
+    {"label": "Points per 100 possessions", "value": r.pts_for, "avg": league, "others": among(table.pts_for),
+     "fmt": ".0f"},
+    {"label": "Points allowed per 100", "value": r.pts_against, "avg": league,
+     "others": among(table.pts_against), "fmt": ".0f", "low": True},
+], look.team(tid).ink))
 
 st.subheader("What they decide", anchor=False)
 blocks.habits_section(d, d.team_id == tid, me["short"])

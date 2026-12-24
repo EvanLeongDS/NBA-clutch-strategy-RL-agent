@@ -30,6 +30,11 @@ def shown(a: AppTest, side: int) -> pd.DataFrame:
     return pd.DataFrame([(html.unescape(n), html.unescape(r)) for n, r in rows], columns=["player", "role"])
 
 
+def part(a: AppTest, cls: str) -> str:
+    """The html block of a page whose outer element has this class ("" if none)."""
+    return next((h.value for h in a.html if f'class="{cls}' in h.value), "")
+
+
 def test_lineup_page_follows_the_choices():
     a = page("lineups.py")
     assert not a.exception
@@ -101,7 +106,10 @@ def test_the_page_says_how_fresh_the_data_is():
 def test_team_page_starts_with_the_league_average():
     a = page("league.py")
     assert not a.exception and a.metric[0].label == "Best action"
-    assert a.selectbox(key="team_All teams").value == "league" and "League average" in a.caption[0].value
+    assert a.selectbox(key="team_All teams").value == "league"
+    banner = part(a, "cl-banner")                       # the league, and the moment on the right
+    assert all(x in banner for x in ("League average", "0:30", "Down 2", "Our ball"))
+    assert not part(a, "cl-ratebox")                    # rates are a team's own
 
 
 def test_every_team_is_in_one_division_and_one_conference():
@@ -126,9 +134,11 @@ def test_every_team_has_its_own_page(group):
     seen = set()
     for k in keys:
         a.selectbox(key=f"team_{group}").set_value(k).run()
-        assert not a.exception and teams[k]["name"] in a.caption[0].value
-        assert teams[k]["short"] in a.caption[1].value                 # its own rates
-        seen.add((a.caption[1].value, a.metric[1].value))
+        assert not a.exception and teams[k]["name"] in part(a, "cl-banner")
+        rates = part(a, "cl-ratebox")                                  # its own rates, among the 29 others
+        assert rates.count('class="cl-rt"') == 4 and rates.count("<i ") == 4 * 29
+        assert f'title="{teams[k]["short"]} ' not in rates             # not a dot of its own
+        seen.add((rates, a.metric[1].value))
     assert len(seen) == 15
 
 
@@ -136,9 +146,9 @@ def test_another_division_lists_only_its_teams():
     a = page("league.py")
     a.selectbox(key="group").set_value("Pacific Division").run()
     a.selectbox(key="team_Pacific Division").set_value("gsw").run()
-    assert "Golden State Warriors" in a.caption[0].value
+    assert "Golden State Warriors" in part(a, "cl-banner")
     a.selectbox(key="group").set_value("Atlantic Division").run()
-    assert not a.exception and "League average" in a.caption[0].value
+    assert not a.exception and "League average" in part(a, "cl-banner")
     assert [x.split()[-1] for x in a.selectbox(key="team_Atlantic Division").options] == [
         "average", "Celtics", "Nets", "Knicks", "76ers", "Raptors"]
 
@@ -154,6 +164,8 @@ def test_every_team_has_a_report(group):
         a.selectbox(key=f"report_team_{group}").set_value(k).run()
         assert not a.exception and a.title[0].value.startswith(teams[k]["name"])
         assert "Head coach" in a.caption[0].value
+        tiles = part(a, "cl-ratebox")                                  # record, luck, offense and defense
+        assert tiles.count('class="cl-rt"') == 4 and f" of {len(teams)}<" in tiles
         costly = a.table[0].value
         assert len(costly) == 10 and costly.cost.astype(float).is_monotonic_decreasing
         assert len(a.dataframe[1].value) == 30

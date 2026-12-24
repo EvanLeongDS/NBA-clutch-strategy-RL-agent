@@ -199,10 +199,10 @@ def test_a_live_clutch_game_opens_by_itself(monkeypatch, advisor):
     assert not a.exception and len(a.metric) == 1 and "Knicks" in a.subheader[1].value
 
 
-def test_the_page_warns_about_the_last_seconds(monkeypatch):
+def test_the_last_seconds_need_no_warning_box(monkeypatch):
     a = open_page(monkeypatch, {"events": [event("in", 4, "1.2", 106, 107)]},
                   until("1.2", "Spurs Full timeout"))
-    assert not a.exception and "upper bound" in a.warning[0].value
+    assert not a.exception and not a.warning                       # the caveat is in the footnotes
     a = open_page(monkeypatch, {"events": [event("in", 4, "13.5", 106, 105)]},
                   until("13.5", "Fox defensive rebound"))
     assert not a.exception and not a.warning
@@ -300,7 +300,8 @@ def test_a_finished_game_can_be_replayed(monkeypatch):
     a = open_page(monkeypatch, {"events": [event("post", 4, "0.0", 106, 107)]}, LOG)
     a.radio(key="live_mode").set_value("Replay a finished game").run()
     a.date_input(key="replay_date").set_value(date(2026, 6, 10)).run()
-    assert not a.exception and a.subheader[0].value == "Spurs at Knicks, 106–107"
+    assert not a.exception and a.subheader[0].value.startswith("Spurs at Knicks, 106–107 · Jun 10")
+    assert a.sidebar.segmented_control(key="follow_1").value == "Both teams"         # with the controls
     assert a.slider(key="step_1").max == 15
     a.slider(key="step_1").set_value(10).run()
     assert not a.exception and "13.5 left" in bug(a)

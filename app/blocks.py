@@ -114,8 +114,6 @@ def habits_chart(h: pd.DataFrame, who: str) -> None:
 def habits_section(d: pd.DataFrame, mine: pd.Series, who: str) -> None:
     h = coaching.habits(d, mine)
     habits_chart(h, who)
-    st.caption("The model's mark is the share of those same situations where the choice was the best one. "
-               "With only a handful of situations, a big gap can be chance.")
     with st.expander("Table"):
         st.dataframe(pd.DataFrame({
             "situation": h.situation, "choice": h.what, "times": h.n, who: 100 * h.ours,

@@ -12,7 +12,8 @@ import look
 import pandas as pd
 import streamlit as st
 
-RATES = (("fg2", "2s"), ("fg3", "3s"), ("ft", "free throws"), ("oreb", "offensive rebounds"))
+RATES = (("fg2", "2-point shooting"), ("fg3", "3-point shooting"), ("ft", "Free throws"),
+         ("oreb", "Offensive rebounds"))
 BLUE, GRAY, TEXT, TEXT_2 = "#257de0", "#9aa3ae", "#191919", "#666666"
 
 
@@ -64,18 +65,22 @@ rec = core.recommendation(values)
 v_opt, v_coach = core.win_now(tab, s)
 
 st.title("End-of-game decisions")
-fouls = (" · we have a foul to give" if ftg_us else "") + (" · they have a foul to give" if ftg_them else "")
 us = teams.get(team)
 me = look.team(us["id"]) if us else None
 color = me.ink if me else BLUE                    # the team's own color on this page, blue for the league
 where = f"{us['conference']}ern Conference · {us['division']} Division" if us else "All 30 teams"
-st.html(look.banner(me, us["name"] if us else "League average", where))
+fouls = [who for who, f in (("We", ftg_us), ("They", ftg_them)) if f]
+fouls = ("Both teams have a foul to give" if len(fouls) == 2
+         else f"{fouls[0]} have a foul to give" if fouls else "")
+score = "Tied" if margin == 0 else f"{'Up' if margin > 0 else 'Down'} {abs(margin)}"
+st.html(look.banner(me, us["name"] if us else "League average", where,             # the moment on the right
+                    look.moment("4th quarter", f"{t // 60}:{t % 60:02d}", score, has_ball, fouls)))
 st.html(look.paint({"hero": color}))
-st.caption(f"{us['name'] if us else 'League average'} · {s.describe()}{fouls}")
-if us:
-    r = us["rates"]
-    st.caption(f"{us['short']}, {seasons_team} (league average in brackets): "
-               + ", ".join(f"{name} {100 * r[k][0]:.1f}% ({100 * r[k][1]:.1f}%)" for k, name in RATES) + ".")
+if us:                                            # its own rates, against the other 29 teams
+    others = [o for o in teams.values() if o is not us]
+    st.html(look.rates([{"label": name, "value": 100 * us["rates"][k][0], "avg": 100 * us["rates"][k][1],
+                         "others": {o["short"]: 100 * o["rates"][k][0] for o in others}, "suffix": "%"}
+                        for k, name in RATES], color))
 
 with st.container(horizontal=True, gap="large", key="hero"):   # wraps on narrow screens; columns cut labels
     st.metric("Best action", rec["label"], width="content")
@@ -90,8 +95,6 @@ left, right = st.columns(2, gap="medium")
 
 with left:
     st.subheader("Win probability by action")
-    st.caption("Take the action now, then play optimally. Bars show the point estimate; whiskers show "
-               "the 95% bootstrap band across refits of the simulator.")
     v = values.assign(win_pct=100 * values.win, lo_pct=100 * values.lo, hi_pct=100 * values.hi,
                       p_best_pct=100 * values.p_best, behind_pp=100 * values.behind_best,
                       kind=values.best.map({True: "best", False: "other"}))
@@ -144,8 +147,6 @@ with right:
         g_shares, g_n = core.similar_decisions(dec, s, team_id=us["id"], seasons=_teams()["seasons"])
         if g_n:
             rows.append(_rows(g_shares, f"{us['short']} (n = {g_n:,}), {seasons_team}"))
-    st.caption(f"Possessions with the same margin and possession, starting within ±{w} s of this moment "
-               "(last 2:00 of the 4th quarter or overtime). The labels come from play-by-play.")
     if us and g_n < 10:
         st.caption(f"Only {g_n} {us['short']} possession{'s' if g_n != 1 else ''} like this: too few to "
                    "show a habit." if g_n else f"The {us['short']} had no possession like this.")
@@ -173,6 +174,11 @@ with right:
                + ", ".join(f"{core.LABELS[a].lower()} {p:.0%}" for a, p in mix.items()) + ".")
 
 st.divider()
+st.caption("**Win probability by action:** take the action now, then play optimally. Bars show the point "
+           "estimate; whiskers show the 95% bootstrap band across refits of the simulator.")
+st.caption(f"**What real coaches did:** possessions with the same margin and possession, starting within "
+           f"±{w} s of this moment (last 2:00 of the 4th quarter or overtime). The labels come from "
+           "play-by-play.")
 st.caption(
     "Win probabilities come from an exact dynamic program over the simulator, fit on "
     f"{meta['fit_seasons'][0]} to {meta['fit_seasons'][-1]} NBA play-by-play and calibrated on a holdout "

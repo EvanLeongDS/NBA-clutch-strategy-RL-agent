@@ -260,13 +260,63 @@ def scorebug(away: Side, home: Side, period: str, clock: str, tag: str = "", hot
             f'<div class="cl-clock">{esc(clock)}</div>{chip}</div>{_side(home, ch, "home")}</div>')
 
 
-def banner(t: Team | None, title: str, subtitle: str = "") -> str:
-    """A team-colored header: logo, name and a line under it. No team: the league."""
+def banner(t: Team | None, title: str, subtitle: str = "", side: str = "") -> str:
+    """A team-colored header: logo, name and a line under it; `side` (html, e.g. moment()) goes on the
+    right, behind the stripe. No team: the league."""
     bg = t.color if t else "#1d2939"
     stripe = (t.second or t.ink) if t else "#c8102e"
     img = (f'<img src="{esc(t.logo if t else LEAGUE_LOGO)}" alt="" decoding="sync">')
-    return (f'<div class="cl-banner" style="--bg:{bg};--fg:{on(bg)};--stripe:{stripe}">{img}'
-            f'<div><div class="cl-bn">{esc(title)}</div><div class="cl-bs">{esc(subtitle)}</div></div></div>')
+    side = f'<div class="cl-bside">{side}</div>' if side else ""
+    return (f'<div class="cl-banner{" has-side" if side else ""}" style="--bg:{bg};--fg:{on(bg)};'
+            f'--stripe:{stripe}">{img}<div><div class="cl-bn">{esc(title)}</div>'
+            f'<div class="cl-bs">{esc(subtitle)}</div></div>{side}</div>')
+
+
+def moment(period: str, clock: str, score: str, ball: bool, note: str = "") -> str:
+    """The game situation, for a banner's right side: the period and clock, the score ("Up 4") and who has
+    the ball, and a note under it (fouls to give)."""
+    note = f'<div class="cl-mon">{esc(note)}</div>' if note else ""
+    return (f'<div class="cl-mop">{esc(period)}</div><div class="cl-moc">{esc(clock)}</div>'
+            f'<div class="cl-mos">{esc(score)} <span class="cl-ball on"></span> '
+            f'{"Our ball" if ball else "Their ball"}</div>{note}')
+
+
+def ordinal(n: int) -> str:
+    return f"{n}{'th' if 10 <= n % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')}"
+
+
+def rates(rows: list[dict], color: str) -> str:
+    """Stat tiles, one per stat: the team's value, its gap to the league average, its rank, and a strip
+    placing it among the other teams (gray dots) and the average (the dark tick), the better end on the
+    right. rows: {"label", "value", "avg", "others": {team: value}}, and if needed "text" (the value as
+    shown), "fmt" (of the value and the average: ".1f"), "suffix" ("%"), "gap" (its format: "+.1f"), "chip"
+    (text in place of the gap), "low" (lower is better) and "help" (on hovering the label)."""
+    tiles = []
+    for r in rows:
+        v, avg, others = r["value"], r["avg"], r["others"]
+        fmt, suffix, sign = r.get("fmt", ".1f"), r.get("suffix", ""), -1 if r.get("low") else 1
+        lo, hi = min(*others.values(), v, avg), max(*others.values(), v, avg)
+
+        def x(u: float, lo: float = lo, hi: float = hi, sign: int = sign) -> str:
+            share = (u - lo) / ((hi - lo) or 1)
+            return f"{4 + 92 * (share if sign > 0 else 1 - share):.1f}%"
+
+        gap = format(v - avg, r.get("gap", "+.1f"))
+        better = sign * float(gap)
+        chip = (f'<span class="cl-rd {"up" if better > 0 else "down"}">{esc(r.get("chip", f"{gap} vs avg"))}'
+                '</span>' if better else '<span class="cl-rd">even with avg</span>')
+        rank = 1 + sum(sign * (u - v) > 0 for u in others.values())
+        dots = "".join(f'<i style="left:{x(u)}" title="{esc(k)} {u:{fmt}}{suffix}"></i>'
+                       for k, u in others.items())
+        label = (f'<span title="{esc(r["help"])}">{esc(r["label"])}</span>' if r.get("help")
+                 else esc(r["label"]))
+        tiles.append(
+            f'<div class="cl-rt"><div class="cl-rl">{label}</div>'
+            f'<div class="cl-rv"><b>{esc(r.get("text", f"{v:{fmt}}{suffix}"))}</b>{chip}</div>'
+            f'<div class="cl-rs">{dots}<u style="left:{x(avg)}"></u><em style="left:{x(v)}"></em></div>'
+            f'<div class="cl-rk"><span>{ordinal(rank)} of {len(others) + 1}</span>'
+            f'<span><u></u>avg {avg:{fmt}}{suffix}</span></div></div>')
+    return f'<div class="cl-ratebox" style="--c:{color}"><div class="cl-rates">{"".join(tiles)}</div></div>'
 
 
 def team_head(t: Team | None, name: str, role: str, ball: bool, color: str) -> str:
@@ -440,6 +490,49 @@ CSS = """
   flex:none}
 .cl-bn{font:700 1.7rem/1.1 var(--cl-head);letter-spacing:.01em}
 .cl-bs{font-size:.88rem;opacity:.85;margin-top:2px}
+/* the game situation on the banner's right, behind the stripe */
+.cl-banner.has-side::after{display:none}
+.cl-bside{position:relative;margin-left:auto;padding-left:64px;text-align:right;
+  font-variant-numeric:tabular-nums}
+.cl-bside::before{content:"";position:absolute;left:12px;top:-40px;bottom:-40px;width:30px;
+  background:var(--stripe);
+  transform:skewX(-18deg);opacity:.9}
+.cl-mop{font:600 .72rem/1 Inter,sans-serif;letter-spacing:.09em;text-transform:uppercase;opacity:.8}
+.cl-moc{font:700 2.2rem/1.05 var(--cl-head);margin-top:2px}
+.cl-mos{display:flex;align-items:center;justify-content:flex-end;gap:6px;
+  font:700 .95rem/1.3 var(--cl-head);letter-spacing:.04em;text-transform:uppercase}
+.cl-mon{font-size:.75rem;opacity:.8}
+@media (max-width:640px){.cl-banner.has-side{flex-wrap:wrap}.cl-bside{flex-basis:100%;margin-left:0;
+  padding:10px 0 0;
+  text-align:left;display:flex;flex-wrap:wrap;align-items:baseline;gap:0 12px;
+  border-top:1px solid color-mix(in srgb,var(--fg) 25%,transparent)}
+  .cl-bside::before{display:none}.cl-moc{font-size:1.6rem}.cl-mos{justify-content:flex-start}}
+
+/* a team's rates as stat tiles, each with a strip of all the teams */
+.cl-rates{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px}
+.cl-rt{background:#fff;border:1px solid var(--cl-line);border-radius:12px;padding:12px 14px 10px;
+  box-shadow:0 1px 2px rgba(16,24,40,.05)}
+.cl-rl{font-size:.8rem;color:var(--cl-muted)}
+.cl-rl [title]{text-decoration:underline dotted;text-underline-offset:3px;cursor:help}
+.cl-rv{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;margin-top:2px}
+.cl-rv b{font:700 1.9rem/1.1 var(--cl-head);color:var(--cl-text);font-variant-numeric:tabular-nums}
+.cl-rd{padding:1px 8px;border-radius:999px;font-size:.75rem;font-weight:600;background:var(--cl-soft);
+  color:var(--cl-muted)}
+.cl-rd.up{background:#ecfdf3;color:#067647}
+.cl-rd.down{background:#fef3f2;color:#b42318}
+.cl-rs{position:relative;height:22px;margin:10px 0 6px}
+.cl-rs::before{content:"";position:absolute;left:0;right:0;top:10px;height:2px;border-radius:1px;
+  background:#eceff3}
+.cl-rs i{position:absolute;top:7px;width:8px;height:8px;margin-left:-4px;border-radius:50%;
+  background:rgba(102,112,133,.28)}
+.cl-rs u,.cl-rk u{position:absolute;top:2px;width:2px;height:18px;margin-left:-1px;border-radius:1px;
+  background:#475467}
+.cl-rs em{position:absolute;top:4px;width:14px;height:14px;margin-left:-7px;border-radius:50%;
+  background:var(--c);
+  box-shadow:0 0 0 2px #fff,0 1px 3px rgba(16,24,40,.3)}
+.cl-rk{display:flex;justify-content:space-between;font-size:.74rem;color:var(--cl-muted)}
+.cl-rk span:first-child{font-weight:600;color:var(--cl-text)}
+.cl-rk u{position:static;display:inline-block;height:10px;margin:0 5px -1px 0}
 
 /* a team's card */
 .cl-head{display:flex;align-items:center;gap:12px}
