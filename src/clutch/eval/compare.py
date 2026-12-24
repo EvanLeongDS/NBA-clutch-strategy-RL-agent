@@ -4,7 +4,7 @@ wins, and the Warriors case study.
     python -m clutch.eval.compare                 # 100 bootstrap refits (~15 min)
     python -m clutch.eval.compare --reps 0        # point estimates only
     python -m clutch.eval.compare --report-only   # redraw from the saved bootstrap
-    python -m clutch.eval.compare --refetch       # query the database again first
+    python -m clutch.eval.compare --refetch       # read the parsed games again first
 
 Everything is evaluated inside the simulator fit on all ten seasons (recency-weighted), so
 gains are what the model says better decisions are worth. Uncertainty comes from a Poisson
@@ -28,8 +28,9 @@ import numpy as np
 import pandas as pd
 
 from clutch import config
-from clutch.db import connect
 from clutch.eval import decisions, style, team
+from clutch.features import labels
+from clutch.features.segments import usable_games
 from clutch.sim import params as sim_params
 from clutch.sim.model import OFF_ACTIONS, M, Params, Solver
 
@@ -91,18 +92,11 @@ def load_inputs(refetch: bool = False) -> dict:
             return pickle.load(f)
     t0 = time.time()
     inp = {"fit": sim_params.fetch_data(config.SEASONS)}
-    log.info("fit data in %.0f s", time.time() - t0)
-    inp["entries"] = decisions.entry_states()
-    inp["decisions"] = decisions.fetch_decisions()
+    inp["decisions"], inp["entries"] = decisions.load()
     inp["names"] = decisions.team_names()
-    with connect() as conn:
-        inp["games"] = pd.read_sql(
-            """SELECT q.game_id, q.season, q.season_type, g.home_team_id, g.away_team_id
-               FROM staging.game_quality q JOIN raw.games g USING (game_id)
-               WHERE q.use_for_model""", conn)
-    log.info("entries, decisions, games in %.0f s", time.time() - t0)
+    inp["games"] = usable_games()[["game_id", "season", "season_type", "home_team_id", "away_team_id"]]
     inp["team_counts"] = team.fetch_counts(GSW_SEASONS)
-    log.info("team counts in %.0f s", time.time() - t0)
+    log.info("read the parsed games in %.0f s", time.time() - t0)
     CACHE.parent.mkdir(parents=True, exist_ok=True)
     with CACHE.open("wb") as f:
         pickle.dump(inp, f)
@@ -205,7 +199,7 @@ def evaluate(pdict: dict, shift: dict, F: dict, mult: pd.Series | None = None, d
                                       minlength=2 * 13 * 7).reshape(2, 13, 7) / team82
     wd = _w(sc.game_id, mult)
     for label, sd, filt, _, _ in SCENARIOS:
-        mask = filt(sc).to_numpy() & (sc.off_scored.to_numpy() if sd == "offense" else True)
+        mask = (filt(sc) & (sc.off_scored if sd == "offense" else sc.def_scored)).to_numpy()
         reg = sc[f"{sd[:3]}_regret"].to_numpy()
         out[f"scen82.{label}"] = wd[mask] @ np.nan_to_num(reg[mask]) / team82
 
@@ -221,7 +215,7 @@ def evaluate(pdict: dict, shift: dict, F: dict, mult: pd.Series | None = None, d
     out["gsw.wins82.Optimal"] = wge @ (v["Optimal"] - v["Real coaches"]) / wge.sum() * g_rate * GAMES
     gd = F["gsw_d"]
     g_off = (gd.offense_team_id == GSW).to_numpy()
-    decided = ~g_off | (gd.def_action == "defend").to_numpy()   # the Warriors made the call
+    decided = ~g_off | ~labels.defense_choice(gd)[0]            # the Warriors made the call
     (qg_off, qg_def), (ql_off, ql_def) = _q_rows(gd, G["Optimal"]), _q_rows(gd, S["Optimal"])
     lo_off, ch_off = _tailoring(qg_off, ql_off)
     lo_def, ch_def = _tailoring(qg_def, ql_def)
@@ -329,6 +323,7 @@ def scenario_rows(sc: pd.DataFrame, point: dict, boot: dict | None) -> list[dict
             actual, best = grp(x.off_actual), grp(x.off_best)
             regret = x.off_regret
         else:
+            x = x[x.def_scored]
             actual, best, regret = x.def_actual.to_numpy(), x.def_best.to_numpy(), x.def_regret
         rows.append({"label": label, "n": len(x), "option": option,
                      "coach_share": float(np.mean(actual == option)) if len(x) else np.nan,
@@ -356,7 +351,7 @@ def gsw_behavior(F: dict, ex: dict) -> dict:
     three = _value_group(sc_lg.off_actual) == "3"
     held = _isin(sc_lg.off_actual, HOLDS)
     lead = (d.m >= 0).to_numpy() & (d.t >= 24).to_numpy()
-    trail_def = (d.m > 0).to_numpy() & (d.t <= 60).to_numpy()
+    trail_def = (d.m > 0).to_numpy() & (d.t <= 60).to_numpy() & sc_lg.def_scored.to_numpy()
     fouled = (sc_lg.def_actual == "foul").to_numpy()
 
     def rate(x, mask):
@@ -497,6 +492,8 @@ def export_app(pdict: dict, ex: dict, boot: dict | None, inp: dict, point: dict)
         ex["S"]["Optimal"], ex["S"]["Real coaches"], pdict,
         boot["bands"]["league"] if boot and boot["reps"] else None))
     d = inp["decisions"]
+    fouled, known = labels.defense_choice(d)           # as scored: a chase is a foul, whatever ended it
+    d = d.assign(def_action=pd.Series(np.where(fouled, "foul", "defend"), d.index).where(known))
     cols = ["season", "season_type", "t", "m", "ftg_off", "ftg_def", "offense_team_id", "defense_team_id",
             "def_action", "off_action", "first_attempt_value"]
     d[cols].assign(t=d.t.astype("int16"), m=d.m.astype("int8"), ftg_off=d.ftg_off.astype("int8"),
@@ -587,7 +584,9 @@ def write_report(point, arr, ex, boot, rates, F, inp, behavior) -> None:
         "Every labeled decision in a clutch possession (last 2:00 of the 4th quarter or overtime, "
         "margin within 6) is scored against the optimal action in the same state. Its *regret* "
         "is Q\\*(best) - Q\\*(chosen): the win probability that choice gave up if the team plays "
-        "optimally afterward. Summed, regrets are expected wins lost.",
+        "optimally afterward. Summed, regrets are expected wins lost. A defense that is behind with the "
+        "shot clock off and goes for the ball counts as fouling, even if a steal or a layup came before the "
+        "foul. A possession that ended before anyone could tell what the defense wanted is not scored.",
         "",
         "| | Wins lost per team per 82 games | 95% CI |",
         "|---|---|---|",
@@ -712,14 +711,14 @@ def write_report(point, arr, ex, boot, rates, F, inp, behavior) -> None:
         "",
         "- **Inside the simulator.** The optimal policy is optimal for the fitted model, and each "
         "bootstrap refit re-optimizes for its own model, so the gains are upper bounds on what a "
-        "real team would get. Model error (calibration was within 1.5 pp on the holdout season) "
+        "real team would get. Model error (calibration was within 1.6 pp on the holdout season) "
         "is of the same order as many of the per-decision gaps.",
         "- **Selection bias on 3s.** Make rates come from the shots teams chose to take. Teams "
         "take a 3 when a decent one is available; a policy that demands more 3s would get worse "
         "looks than the measured rate. This biases the model toward 3s where it recommends them.",
         "- **Selection bias on timing.** The same applies to tempo: quick shots are often taken "
         "because a good look appeared, and held shots end in late, contested attempts. The simulator "
-        "measures them separately (a held 2 goes in about 40% of the time against 54% for other "
+        "measures them separately (a held 2 goes in about 40% of the time against 55% for other "
         "clutch 2s), which is why it prefers shooting now to holding when tied. Part of that gap is "
         "the look, not the timing.",
         "- **No-shot event.** With a few seconds left, a team that needs to score often can't get a "
@@ -727,6 +726,12 @@ def write_report(point, arr, ex, boot, rates, F, inp, behavior) -> None:
         f"{point['noshot.t4']:.0%} with 4-5 s, {point['noshot.t7']:.0%} with 6-8 s). The simulator "
         "applies that to every policy alike, so the optimal agent gets no credit for avoiding it; a "
         "trailing team's possession that ends without a shot is not scored as a decision.",
+        "- **Fouling a team that is not ahead.** The foul has to come before that team's shot. The "
+        "simulator races the seconds to the foul against the seconds to the shot the team usually "
+        "takes, both measured, so a defense up 3 that wants to foul gets there first about 70 to 90% "
+        "of the time. How often teams try is worked back from the fouls that did come first. A try that "
+        "the shot beat looks like no foul in the play-by-play and is scored that way; by the model's "
+        "own race that changes the regret above by less than 1%.",
         "- **Shrinkage.** Team rates are pulled toward the league, so team-specific policies are "
         "conservative: they shift less than the raw team rates would suggest.",
         "- **What the actions leave out.** Who shoots, the matchup, timeouts, play calls and court "
@@ -734,7 +739,9 @@ def write_report(point, arr, ex, boot, rates, F, inp, behavior) -> None:
         "shot types are always available. With a couple of seconds left that is not true: a "
         "70-foot heave is a 3 by necessity, so the \"shoot3 instead of shoot2\" losses in the "
         "last 5 seconds are partly an artifact. Decisions the labeler cannot identify (turnovers, "
-        "fouls that end a possession before a choice) are not scored.",
+        "fouls that end a possession before a choice) are not scored. Neither are shots by a leader who is "
+        "being chased for a foul with the shot clock off: in the simulator they are part of the chase "
+        "(results/COACHES.md does judge them).",
         "- **Labels.** Decisions come from the play-by-play labeler (hand-audited: 97-100% "
         "precision by class on 135 possessions, audit/label_audit.csv).",
         "",

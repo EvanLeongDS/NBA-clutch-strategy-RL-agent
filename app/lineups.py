@@ -89,16 +89,14 @@ us = engine.side(ours, teams.loc[our_team], home, info["models"])
 them = engine.side(theirs, teams.loc[their_team], -home, info["models"])
 star = ours.name.iloc[engine.star_of(ours)]
 worst = theirs.name.iloc[engine.worst_free_throws(theirs)]
-table = engine.action_table(net.values(s, us, them), star, worst, s)
+table = engine.action_table(net.values(s, us, them), star, worst)
 best = table.iloc[0]
-typical = engine.action_table(net.values(s, net.average, net.average), "the star", "the weakest shooter", s)
+typical = engine.action_table(net.values(s, net.average, net.average), "the star", "the weakest shooter")
 
 st.divider()
 st.caption("Best action")
 st.subheader(best.label, anchor=False)
 st.metric("Win probability, playing optimally", f"{best.win:.1%}", width="content")
-if engine.must_foul(s):
-    st.caption(blocks.MUST_FOUL)
 
 odd = [w for w, flag in zip(("Our", "Their"), net.unusual(us, them), strict=True) if flag]
 if odd:

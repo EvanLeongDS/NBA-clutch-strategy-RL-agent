@@ -27,21 +27,18 @@ def app_module():
 
 
 def second_opinion(v1) -> SimpleNamespace:
-    """Simulator v2 (average lineups, the same choices, one timeout each) in the shape of the v1 solver."""
+    """Simulator v2 (average lineups, the same choices, one timeout each) in the shape of the v1 solver: the
+    values eval/coaches.py reads, with v1's league tables."""
     p = Params2.from_dict(json.loads((config.PROCESSED_DIR / "sim2_params_full.json").read_text()))
-    p.policy_off = coaches.hold_when_ahead(p.policy_off)
     s = Solver2(p, p.average_side, p.average_side, coach_timeouts=True,
                 allowed=(*BASIC, "defend", "foul")).solve()
-    share = s.off[0].share[0]                      # of each type of shot, within the 2s and within the 3s
-    value = np.stack([np.tensordot(share[i], s.R[:, 0, 0, i][..., 1, 1], axes=(0, 1))
-                      for i in (slice(0, 4), slice(4, 8))], 1)
     nan = lambda *shape: np.full((T + 1, *shape, 2 * M + 1, 2, 2, 2), np.nan)               # noqa: E731
-    off, defend, foul = nan(len(BASIC)), nan(), nan()
+    off, defend, foul, value = nan(len(BASIC)), nan(), nan(), nan()
     off[:, :, :, 0] = s.Q_off[:, [OFF2.index(a) for a in BASIC]][:, :, 0, :, :, :, 1, 1]
     defend[:, :, 1], foul[:, :, 1] = (s.Q_def[:, i, 0, :, :, :, 1, 1] for i in (0, 1))
-    keep, shot = nan(), nan(2, 2)
-    keep[:, :, 0], shot[:, :, :, :, 0] = s.V[:, 0, 0, :, :, :, 1, 1], value[:, None]
-    return SimpleNamespace(Q_off=off, Q_defend=defend, Q_foul=foul, V=keep, R=shot, p=v1.p)
+    for side in (0, 1):
+        value[:, :, side] = s.V[:, side, 0, :, :, :, 1, 1]
+    return SimpleNamespace(Q_off=off, Q_defend=defend, Q_foul=foul, V=value, p=v1.p)
 
 
 def split_half(app, d: pd.DataFrame, reps: int = 200) -> tuple[float, int]:
@@ -139,13 +136,17 @@ Coaches with at least {least} close games.
 the play. Who was on the floor is not taken into account.
 - Decisions are judged by the model's averages. A coach who left the script for a good reason, such as a hot \
 hand or a mismatch, still loses points.
-- Possessions that start with 3 seconds or less are not scored, on either side. There is no time to choose.
+- Possessions that start with under 4 seconds left are not scored, on either side. There is no time to \
+choose.
 - A team that is ahead with the shot clock off and shoots is compared with keeping the ball from that second \
-on, which usually means being fouled, and not with running out the clock untouched.
-- A team that is behind with the shot clock off is expected to foul, because the leader can run out the \
-clock. The Phase 1 and 2 models rate defending higher there, which is an artifact of the data: the teams \
-that "defended" mostly got a steal or an early shot before they could foul. When neither happened within 8 \
-seconds, teams down 1 to 3 won 0 of 24. The score corrects for this.
+on, which usually means being fouled, and not with running out the clock untouched. Its shot is priced by \
+kind, as such shots went from 2016-17 to 2025-26: nearly every dunk goes in, while about a third of layups \
+draw a foul and two thirds of the rest go in when the lead is 1 or 2.
+- A team that is behind with the shot clock off counts as fouling unless it let the clock run for 8 seconds \
+(4 in the last 10) without a foul. A steal or an early shot before the foul came is part of going after the \
+ball, and the models count it that way too.
+- Holding for the last shot is judged by how held possessions went. Some of those are teams that looked for \
+a shot early and found nothing, so holding may look a little worse than it is.
 - The cost of a decision ignores how the play ended and how much the game mattered.
 - Head coaches come from the coaching changes on Wikipedia's season pages, dated to the first game \
 ([coaches.csv](../src/clutch/features/coaches.csv)), and were checked against the technical fouls called on \

@@ -49,25 +49,30 @@ def synthetic_params2() -> dict:
         ((np.arange(n) >= lo) & (np.arange(n) <= hi)).astype(float))
     hunt = {f"{k}|{s}|{e}": ramp(v) for k in ("live", "ato") for s in ("short", "long")
             for e, v in (("2", 0.14), ("3", 0.15), ("to", 0.015))}
-    look = {f"{k}|{e}": ramp(v) for k in ("live", "ato") for e, v in (("2", 0.07), ("3", 0.05), ("to", 0.01))}
+    look = {f"{g}|{k}|{e}": ramp(v * x) for g, x in (("hurry", 1.0), ("close", 0.5)) for k in ("live", "ato")
+            for e, v in (("2", 0.07), ("3", 0.05), ("to", 0.01))}
     ns = np.zeros(121)
     ns[1:6] = [0.6, 0.3, 0.1, 0.05, 0.02]
     timing = {
         "hunt": hunt, "look": look, "p_putback": [0.5, 0.35, 0.3], "dur_putback": [0.0, 0.6, 0.3, 0.1],
         "putback_zone": [0.7, 0.1, 0.05, 0.15], "noshot": {"live": ns.tolist(), "ato": (ns / 2).tolist()},
-        "dur": {f"{v}|{off}|{k}": pmf(2, 8 if off else 16) for v in (2, 3) for off in (False, True)
-                for k in ("live", "ato")},
+        "dur": np.repeat(v1["dur_norm"], 2, axis=0).tolist(),              # [2 or 3 x live / ato, ...]
         "p_timeout": np.stack([np.tile([0.0, 0.2, 0.3], (3, 1))] * 121).tolist()}
     z = np.zeros((4, 6)) + np.array([0.5, -0.4, -0.5, -0.7])[:, None] - np.array([0, 0, 0.4, 0.3, -0.2, 0.1])
     out = {"make": z.tolist(), "foul": [[-1.9] * 6, [-3.8] * 6], "foul_zone": [0.3, -0.7, 0, 0],
            "and1": [0.09, 0.05, 0.01, 0.01], "oreb": [-0.5, -0.7, -0.8, -0.8], "make_ato": [-0.05, -0.1],
-           "make_need3": -0.25, "make_home": 0.02, "foul_ato": 0.1, "foul_need3": 0.5}
-    keys = ("policy_off", "policy_def", "p_turnover", "dur_hold_on", "hold_off_u", "dur_turnover", "dur_foul")
+           "make_need3": -0.25, "make_home": 0.02, "foul_ato": 0.1, "foul_need3": 0.5,
+           "margin_make": np.zeros((2, 3, 6)).tolist(), "margin_foul": np.zeros((2, 3, 6)).tolist(),
+           "margin_rim": np.zeros((2, 6)).tolist(),
+           "rush": [[-1.2, -0.85, -0.2, -0.25], [-0.3, -0.4, -0.2, -0.4]]}
+    keys = ("policy_off", "policy_def", "p_turnover", "dur_hold_on", "hold_off_u", "dur_turnover", "dur_foul",
+            "chase", "dur_rebound", "second_chance")
     base = {k: v1[k] for k in keys}
     base["ot_win"] = 0.5
     base["p_inc_foul"] = v1.get("p_inc_foul", np.full((121, NM), 0.03).tolist())
     base["dur_inc_foul"] = v1.get("dur_inc_foul", pmf(1, 6))
     return {"timing": timing, "outcomes": out, "v1": base, "oreb_ft": 0.15, "average_side": side().tolist(),
+            "chase_make": 0.86, "chase_foul": 0.14,
             "side_names": SIDE}
 
 
@@ -121,7 +126,8 @@ def test_optimal_beats_every_fixed_policy(prm, solved):
 
 @pytest.mark.parametrize("state", [
     (20, -2, 0, 0, 0, 1, 1, 0), (7, -3, 0, 0, 1, 0, 2, 1), (30, 0, 0, 1, 0, 2, 0, 0),
-    (9, 3, 1, 0, 1, 1, 1, 0), (25, -1, 1, 1, 0, 0, 2, 0), (3, -1, 0, 0, 0, 1, 0, 0)])
+    (9, 3, 1, 0, 1, 1, 1, 0), (25, -1, 1, 1, 0, 0, 2, 0), (3, -1, 0, 0, 0, 1, 0, 0),
+    (5, 2, 1, 0, 0, 1, 1, 0), (3, 3, 1, 0, 0, 0, 1, 1)])
 def test_monte_carlo_matches_exact_values(prm, solved, state):
     from clutch.sim.vec_env import States, VecGame
     s, a, b = solved
@@ -163,7 +169,9 @@ def test_zone_scenario_moves_looks_to_threes(prm):
     assert np.array_equal(base.V, same.V)
     q, z = base.actions(18, -2, True), zone.actions(18, -2, True)
     assert z["shoot3"] - z["shoot2"] > q["shoot3"] - q["shoot2"]
-    assert zone.off[0].share[0, :4].sum() == pytest.approx(1.0)
+    from clutch.sim.model2 import J2, J3
+    share = zone.off[0].share[0]                                            # [margin cell, type]
+    assert np.allclose(share[:, J2].sum(-1), 1.0) and np.allclose(share[:, J3].sum(-1), 1.0)
 
 
 def test_a_bad_free_throw_shooter_gets_fouled(prm):

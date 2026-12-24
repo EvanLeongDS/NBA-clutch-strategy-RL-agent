@@ -1,7 +1,7 @@
-"""Decision labels without the database: staging.possession_labels (sql/02_staging.sql) in pandas.
+"""Decision labels: staging.possession_labels (sql/02_staging.sql) in pandas.
 
-The SQL views stay the reference for the completed seasons; tests/test_coaches.py checks that both give the
-same labels. This version also covers the season being played, which is never loaded into Postgres.
+Everything that is fitted or evaluated uses this version. It gives the same labels as the SQL views, needs no
+database, and also covers the season being played, which is never loaded into Postgres.
 """
 
 from __future__ import annotations
@@ -63,9 +63,20 @@ def stayed_home(p: pd.DataFrame) -> np.ndarray:
     return chase_state(start, p.margin_start) & ran_out & lasted & (start >= 4)
 
 
+def defense_choice(p: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
+    """(the defense went for the foul, we can tell). Behind with the shot clock off, a defense that did not
+    let the clock run out was chasing, whether the foul came or a steal or layup came first. Behind with the
+    shot clock on, a possession that was over within 6 seconds without a foul says nothing: that is how long
+    the label waits for one."""
+    start, fouled = p.start_clock.to_numpy(float), (p.def_action != "defend").to_numpy()
+    chase = chase_state(start, p.margin_start)
+    short = start - p.end_clock.to_numpy(float) < 6
+    known = fouled | np.where(chase, start >= 4, ~(short & (start <= 60) & (p.margin_start > 0)))
+    return np.where(chase, ~stayed_home(p), fouled), known
+
+
 def clutch(p: pd.DataFrame, games: pd.DataFrame) -> pd.DataFrame:
-    """Labeled possessions that start in the last 2:00 of the 4th quarter or overtime within 6 points, in the
-    columns of eval.decisions.fetch_decisions plus the clock and points."""
+    """Labeled possessions that start in the last 2:00 of the 4th quarter or overtime within 6 points."""
     x = p[(p.period >= 4) & (p.start_clock <= config.CLUTCH_SECONDS)
           & (p.margin_start.abs() <= config.CLUTCH_MARGIN) & p.game_id.isin(games.game_id)]
     x = label(x[~x.inferred_start & (x.end_reason != "inferred")])
@@ -76,7 +87,7 @@ def clutch(p: pd.DataFrame, games: pd.DataFrame) -> pd.DataFrame:
 
 def entries(p: pd.DataFrame, games: pd.DataFrame) -> pd.DataFrame:
     """One state per close game: the first possession that starts inside the last 2:00 of the 4th quarter,
-    if the score is within 6. The same rule as eval.decisions.entry_states."""
+    if the score is within 6."""
     x = p[(p.period == 4) & (p.start_clock <= config.CLUTCH_SECONDS) & ~p.inferred_start]
     x = x.sort_values(["game_id", "poss_num"]).drop_duplicates("game_id")
     x = x[x.margin_start.abs() <= config.CLUTCH_MARGIN].merge(games, on="game_id")

@@ -15,6 +15,7 @@ Pass criteria on the held-out season (never used for fitting):
   - mean predicted win rate within 2 percentage points of the actual rate
   - Brier score no worse than a historical lookup baseline (+0.005)
   - at least 80% of margin rows inside the actual rate's 95% interval
+  - the tests of eval/calibration.py: every possession, and every choice
 """
 
 from __future__ import annotations
@@ -26,8 +27,9 @@ import numpy as np
 import pandas as pd
 
 from clutch import config
-from clutch.db import connect
-from clutch.eval import style
+from clutch.eval import calibration, style
+from clutch.features import labels
+from clutch.features.segments import usable_games
 from clutch.sim import params as sim_params
 from clutch.sim.model import M, Params, Solver
 
@@ -36,26 +38,12 @@ RESULTS = config.REPO_ROOT / "results"
 
 
 def entry_states() -> pd.DataFrame:
-    with connect() as conn:
-        es = pd.read_sql(
-            """WITH first_in AS (
-                   SELECT DISTINCT ON (p.game_id) p.game_id, p.start_clock, p.margin_start,
-                          p.offense_is_home, p.ftg_off_start, p.ftg_def_start
-                   FROM staging.possessions p
-                   WHERE p.period = 4 AND p.start_clock <= 120 AND NOT p.inferred_start
-                   ORDER BY p.game_id, p.poss_num)
-               SELECT g.season, g.season_type, f.start_clock,
-                      f.margin_start AS margin_offense,
-                      least(f.ftg_off_start, 1) AS ftg_offense,
-                      least(f.ftg_def_start, 1) AS ftg_defense,
-                      (CASE WHEN f.offense_is_home THEN g.home_pts > g.away_pts
-                            ELSE g.away_pts > g.home_pts END)::int AS win
-               FROM first_in f
-               JOIN raw.games g USING (game_id)
-               JOIN staging.game_quality q USING (game_id)
-               WHERE q.dq_ok AND NOT q.bubble AND abs(f.margin_start) <= 6""", conn)
-    es["t"] = np.clip(np.floor(es.start_clock), 1, 120).astype(int)
-    return es
+    g = usable_games()
+    p = pd.read_parquet(config.PROCESSED_DIR / "possessions.parquet", columns=labels.COLUMNS,
+                        filters=[("period", "=", 4), ("start_clock", "<=", config.CLUTCH_SECONDS)])
+    e = labels.entries(p, g)
+    return e.rename(columns={"m": "margin_offense", "ftg_off": "ftg_offense", "ftg_def": "ftg_defense",
+                             "offense_win": "win"})
 
 
 def wilson(k: float, n: float, z: float = 1.96) -> tuple[float, float]:
@@ -126,7 +114,9 @@ def run(params_dict: dict) -> dict:
         "brier_vs_baseline": hm["brier"] <= hm["brier_baseline"] + 0.005,
         "margin_rows_in_ci": float(by_margin.inside_ci.mean()) >= 0.80,
     }
-    out["passed"] = all(out["checks"].values())
+    d = calibration.possessions()
+    out["every"] = calibration.test(d, calibration.values_v1(d, solver), holdout)
+    out["passed"] = all((out["checks"] | out["every"]["checks"]).values())
     out["by_margin"], out["pooled"] = by_margin, pooled
     out["solver"] = solver
     return out
@@ -185,16 +175,18 @@ def write_report(res: dict, params_dict: dict) -> None:
         f"| Log loss: simulator / lookup | {h['logloss']:.4f} / {h['logloss_baseline']:.4f} | "
         f"{f['logloss']:.4f} / {f['logloss_baseline']:.4f} |",
         "",
-        "Checks on the held-out season:",
+        "Checks (on the held-out season unless stated otherwise):",
         "",
     ]
     labels = {"mean_within_2pp": "Mean win rate within 2 percentage points",
               "brier_vs_baseline": "Brier score no worse than the lookup baseline (+0.005)",
               "margin_rows_in_ci": "At least 80% of margin rows inside the 95% interval"}
     lines += [f"- {'✅' if ok else '❌'} {labels[k]}" for k, ok in res["checks"].items()]
+    lines += [f"- {'✅' if ok else '❌'} {k}" for k, ok in res["every"]["checks"].items()]
     lines += ["", "![calibration](figures/validation_calibration.png)", "",
               f"## By margin ({res['holdout_season']})", "",
               res["by_margin"].round(3).to_markdown(index=False), "",
+              *calibration.report(res["every"], res["holdout_season"]),
               "## Fitting data", "",
               f"Seasons {meta['fit_seasons'][0]} to {meta['fit_seasons'][-1]}, weighted by recency "
               f"(half-life {meta['half_life']} seasons): "
@@ -217,7 +209,7 @@ def main() -> None:
     h = res["holdout"]
     print(f"{'PASS' if res['passed'] else 'FAIL'}: holdout actual {h['actual']:.3f} vs simulator "
           f"{h['predicted']:.3f} ({h['diff_pp']:+.1f} pp); Brier {h['brier']:.4f} vs lookup "
-          f"{h['brier_baseline']:.4f}; checks {res['checks']}")
+          f"{h['brier_baseline']:.4f}; checks {res['checks'] | res['every']['checks']}")
 
 
 if __name__ == "__main__":

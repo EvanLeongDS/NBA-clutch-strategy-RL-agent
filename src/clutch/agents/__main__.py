@@ -1,6 +1,6 @@
 """Train tabular Q-learning on the simulator and compare it with the exact solution.
 
-    python -m clutch.agents                      # 10M episodes, about 25 minutes
+    python -m clutch.agents                      # 30M episodes, about 70 minutes
     python -m clutch.agents --episodes 200000    # quick look
 
 Writes results/QLEARNING.md, results/qlearning_curve.json, two figures, and the
@@ -214,7 +214,7 @@ def write_report(curve, by_visits, args, seconds: float, wrong: dict, solve_seco
 def main() -> None:
     ap = argparse.ArgumentParser(prog="python -m clutch.agents")
     ap.add_argument("--params", default=str(sim_params.PARAMS_PATH))
-    ap.add_argument("--episodes", type=int, default=10_000_000)
+    ap.add_argument("--episodes", type=int, default=30_000_000)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--alpha-pow", type=float, default=0.6)
     ap.add_argument("--report-only", action="store_true",

@@ -5,7 +5,7 @@ import pytest
 
 from clutch.agents.qlearning import QLearner, compare, dp_q_table
 from clutch.sim.env import Env
-from clutch.sim.model import NM, M, Params, Solver, T
+from clutch.sim.model import CHASE_T, FOUL_T, NM, PACE_M, PACE_T, M, Params, Solver, T
 
 
 def synthetic_params(foul_late_trailing=True) -> dict:
@@ -20,6 +20,10 @@ def synthetic_params(foul_late_trailing=True) -> dict:
         late = t <= 30
         pol_def[np.ix_(late, m_off > 0, [0, 1])] = 0.8   # defense trailing late: foul a lot
     pmf = lambda lo, hi, n: [0.0] * lo + [1 / (hi - lo + 1)] * (hi - lo + 1) + [0.0] * (n - hi - 1)  # noqa: E731
+    clock_off = np.r_[PACE_T, 99] <= 23
+    pace = [[[pmf(3, 12, 25) if off else pmf(6, 18, 25)] * (len(PACE_M) + 1) for off in clock_off]] * 2
+    hazard = np.zeros((len(CHASE_T) + 1, 2, 3, 24))
+    hazard[..., 1:] = np.array([0.4, 0.03, 0.03])[:, None]      # a chase: foul, steal or layup, per second
     return {
         "fg": {"2": {"normal": {"gt24": 0.54, "5_24": 0.52, "le5": 0.42},
                      "late": {"gt24": 0.41, "5_24": 0.38, "le5": 0.38}},
@@ -33,10 +37,15 @@ def synthetic_params(foul_late_trailing=True) -> dict:
         "ft_pct": 0.78, "ft_pct_intentional": 0.8,
         "oreb": {"1": 0.15, "2": 0.3, "3": 0.28},
         "p_turnover": {"False": [0.10, 0.12, 0.14], "True": [0.09, 0.08, 0.13]},
-        "dur_norm": {"2": {"False": pmf(6, 18, 25), "True": pmf(3, 12, 25)},
-                     "3": {"False": pmf(6, 18, 25), "True": pmf(3, 12, 25)}},
-        "dur_hold_on": pmf(18, 24, 25), "hold_off_u": pmf(0, 4, 6),
-        "dur_turnover": pmf(3, 15, 25), "dur_foul": pmf(1, 3, 9),
+        "dur_norm": pace, "dur_hold_on": [pmf(18, 24, 25)] * 3, "hold_off_u": pmf(0, 4, 6),
+        "dur_turnover": [pmf(3, 15, 25)] * 2, "dur_foul": [pmf(1, 3, 9)] * (len(FOUL_T) + 1),
+        "chase": {"hazard": hazard.tolist(), "stay_turnover": 0.005},
+        "dur_rebound": {"off": pmf(1, 3, 6), "def": pmf(1, 3, 6)},
+        "second_chance": {"p_putback": [0.6, 0.5, 0.4], "putback_3s": 0.26,
+                          "dur_putback": [0.0, 0.6, 0.3, 0.1], "reset": [[0.35, 0.23, 0.2, 0.22]] * 3,
+                          "dur_reset": [pmf(4, 12, 15)] * 3},
+        "margin_fg": np.zeros((2, 3, len(PACE_M) + 1)).tolist(),
+        "margin_foul": np.zeros((2, 3, len(PACE_M) + 1)).tolist(),
         "policy_off": pol_off.tolist(), "policy_def": pol_def.tolist(), "ot_win": 0.5,
         "p_inc_foul": np.where(t[:, None] <= 60, 0.06, 0.03).repeat(NM, 1).tolist(),
         "dur_inc_foul": pmf(2, 12, 25),
@@ -100,6 +109,32 @@ def test_monte_carlo_matches_exact_solver(params, coach, state):
     t, m, p, fs, fo = state
     dp = coach.value(t, m, p == 0, fs, fo)
     assert abs(mc - dp) < 4 * se + 0.005, (mc, dp, se)
+
+
+def test_the_foul_race():
+    from clutch.sim.model import foul_race
+    first, shot = foul_race(np.array([0, 0, 1.0]), np.array([[0, 0, 1.0, 0]]), 0.0, 3)
+    assert first.sum() == pytest.approx(0.5) and shot.sum() == pytest.approx(0.5)      # a tie: a coin flip
+    first, shot = foul_race(np.array([0, 1.0]), np.array([[0, 0.3, 0.3, 0.4]]), 0.2, 3)
+    assert first.sum() + shot.sum() == pytest.approx(1.0)
+    assert first.sum() == pytest.approx(0.2 + 0.8 * (0.3 / 2 + 0.7))                    # no shot, or later
+    first, _ = foul_race(np.array([0, 0, 0, 0, 1.0]), np.array([[0, 1.0, 0, 0]]), 0.0, 3)
+    assert first.sum() == 0                                                              # always too late
+
+
+@pytest.mark.parametrize("state", [(8, 3, 1, 0, 0), (14, 0, 0, 0, 1), (3, -2, 0, 1, 0)])
+def test_a_foul_on_a_team_that_is_not_ahead_has_to_beat_its_shot(params, state):
+    """The defense always tries to foul a team that is tied or behind: sampled games agree with the solver."""
+    from dataclasses import replace
+    pol = params.policy_def.copy()
+    pol[:, : M + 1] = 1.0
+    p = replace(params, policy_def=pol)
+    coach, env, n = Solver(p, "coach", "coach").solve(), Env(p, seed=7), 20_000
+    wins = [env.play(state, env.coach_action) for _ in range(n)]
+    t, m, side, fs, fo = state
+    dp = coach.value(t, m, side == 0, fs, fo)
+    assert abs(np.mean(wins) - dp) < 4 * np.std(wins) / np.sqrt(n) + 0.005, (np.mean(wins), dp)
+    assert dp != pytest.approx(Solver(params, "coach", "coach").solve().value(t, m, side == 0, fs, fo))
 
 
 def test_q_learning_runs_and_approaches_solution(params, optimal):

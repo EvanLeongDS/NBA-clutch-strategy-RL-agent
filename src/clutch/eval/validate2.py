@@ -7,6 +7,7 @@ following the coach policy, and the prediction is compared with who won. Pass cr
   - the three v1 checks: mean within 2 points, Brier no worse than the lookup (+0.005), at least 80% of
     margin rows inside the 95% interval
   - with league-average lineups on both sides, v2 agrees with v1: mean gap under 1 point
+  - the tests of eval/calibration.py with league-average lineups: every possession, and every choice
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ import numpy as np
 import pandas as pd
 
 from clutch import config
+from clutch.eval import calibration
 from clutch.eval.validate import RESULTS, brier, logloss, wilson
 from clutch.features import segments
 from clutch.perf import pool
@@ -84,7 +86,9 @@ def run(fit_sample: int = 800, workers: int = 10) -> dict:
 
     s1 = Solver(Params.from_dict(base), "coach", "coach").solve()
     e["v1"] = s1.V[e.t, e.margin_start + M, 0, e.fs, e.fo]
-    s2 = Solver2(prm, prm.average_side, prm.average_side, "coach", "coach").solve()
+    s2 = Solver2(prm, prm.average_side, prm.average_side, "coach", "coach").solve(keep_q=True)
+    x = calibration.possessions()
+    every = calibration.test(x, calibration.values_v2(x, s2), base["meta"]["holdout"])
     e["average"] = s2.V[e.t, 0, 0, e.margin_start + M, e.fs, e.fo, e.ts, e.to]
     w = e.season.map(base["meta"]["season_weights"])
     tr = e[e.season != hold]
@@ -100,11 +104,11 @@ def run(fit_sample: int = 800, workers: int = 10) -> dict:
     d.to_parquet(CACHE, index=False)
     e[["game_id", "season", "v1", "average"]].to_parquet(
         CACHE.with_name("validation2_average.parquet"), index=False)
-    return report_numbers(d, e, hold)
+    return report_numbers(d, e, hold, every)
 
 
-def report_numbers(d: pd.DataFrame, e: pd.DataFrame, hold: str) -> dict:
-    out = {"holdout_season": hold}
+def report_numbers(d: pd.DataFrame, e: pd.DataFrame, hold: str, every: dict) -> dict:
+    out = {"holdout_season": hold, "every": every}
     for name, x in (("holdout", d[d.season == hold]), ("fit", d[d.season != hold])):
         out[name] = {"games": len(x), "actual": x.win.mean(), "lineups": x.has_lineups.mean(),
                      **{f"mean_{c}": x[c].mean() for c in ("v2", "average", "v1", "lookup")},
@@ -136,6 +140,7 @@ def report_numbers(d: pd.DataFrame, e: pd.DataFrame, hold: str) -> dict:
             hm["brier_v2"] <= hm["brier_lookup"] + 0.005,
         "At least 80% of margin rows inside the 95% interval": out["by_margin"].inside_ci.mean() >= 0.8,
         "With average lineups, agrees with v1 within 1 point on average": out["v1_gap"][1] < 0.01,
+        **every["checks"],
     }
     out["passed"] = all(out["checks"].values())
     return out
@@ -193,7 +198,8 @@ def write_report(r: dict) -> None:
         f"Knowing the lineups changes the held-out Brier score by {-g[0]:+.1f} thousandths (95% interval "
         f"{-g[2]:+.1f} to {-g[1]:+.1f}; negative is better).", "",
         "![calibration](figures/validation2_calibration.png)", "",
-        f"## By margin ({r['holdout_season']})", "", r["by_margin"].round(3).to_markdown(index=False), ""]
+        f"## By margin ({r['holdout_season']})", "", r["by_margin"].round(3).to_markdown(index=False), "",
+        *calibration.report(r["every"], r["holdout_season"])]
     (RESULTS / "VALIDATION_V2.md").write_text("\n".join(lines), encoding="utf-8")
 
 

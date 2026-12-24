@@ -6,6 +6,8 @@
 How possessions are read:
   - a trailing defense facing a leader with the shot clock off almost always goes after the ball. Such a
     possession counts as a chase whatever ended it: the foul, a steal, or a layup before the foul came
+  - against a team that is tied or behind, only the deliberate fouls that came before the shot can be seen.
+    How often teams try, and how long it takes them, is worked back from the usual time to a shot
   - pace, time to a foul, shot quality and the make rate of rushed shots depend on the clock and the score
   - after an offensive rebound a team shoots again at once or resets quickly; it does not start over
 
@@ -29,6 +31,7 @@ import pandas as pd
 from clutch import config
 from clutch.features import labels, segments
 from clutch.features.segments import usable_games
+from clutch.sim.model import foul_race, not_yet, shot_seconds
 
 log = logging.getLogger(__name__)
 
@@ -42,7 +45,7 @@ SHOT_BUCKETS = ["gt24", "5_24", "le5"]   # game clock at the shot: >24s, 5-24s, 
 TEMPOS = ["normal", "late"]               # late = the shot that ends a hold
 RUSH = 4          # a team that gets the ball with this many whole seconds left, or fewer, rushes its shot
 # pace cells: seconds left when the possession starts x offense margin. Upper edges; one more cell above
-PACE_T = [3, 7, 13, 23, 34, 49, 69]
+PACE_T = [1, 2, 3, 7, 13, 23, 34, 49, 69]
 PACE_M = [-7, -4, -1, 0, 3]
 FOUL_T = [4, 9, 23]                       # time-to-foul cells
 CHASE_T = [4, 9]                          # chase cells: up to 4 s left, 5-9, 10-23
@@ -178,6 +181,33 @@ def _chases_with_shot_clock(pol_def: np.ndarray, p_inc: np.ndarray, hazard: np.n
         pol_def[24:, m] = np.minimum(seen / early, 0.98)
         c = pol_def[24:, m, 0]
         p_inc[24:, m] = np.clip((p_inc[24:, m] * (1 - seen[:, 0]) - c * later) / (1 - c), 0, 0.9)
+
+
+def _tries_to_foul(fouls: pd.DataFrame, secs: np.ndarray, pol_def: np.ndarray, pol_off: np.ndarray,
+                   timing: tuple[np.ndarray, np.ndarray, np.ndarray], p_noshot: np.ndarray) -> list:
+    """A deliberate foul on a team that is tied or behind shows only if it beats the shot. Returns the seconds
+    to the foul had no shot come first [time cell, d], and turns P(fouled first) in pol_def into P(tried to
+    foul), in place. fouls: the ones seen, after secs seconds; timing: see model.shot_seconds."""
+    cells, w = np.searchsorted(FOUL_T, np.arange(T_MAX + 1)), fouls.w.to_numpy(float)
+    margin = np.arange(M_MAX + 1)                                   # index: 15 or more behind ... tied
+    shots = np.zeros((T_MAX + 1, len(margin), MAX_DUR + 1))
+    for t in range(1, T_MAX + 1):
+        by_cell = shot_seconds(timing[0][:, np.searchsorted(PACE_T, t)], *timing[1:], t)
+        mix = pol_off[t, margin, :4] / pol_off[t, margin, :4].sum(1, keepdims=True)
+        shots[t] = np.einsum("ma,amd->md", mix, by_cell[:, np.searchsorted(PACE_M, margin - M_MAX)])
+    still = np.stack([not_yet(s, ns) for s, ns in zip(shots, p_noshot, strict=True)])[..., : MAX_FOUL_DUR + 1]
+    t, m = fouls.t.to_numpy(), fouls.m.to_numpy() + M_MAX
+    parent, out = np.array(_pmf(secs, w, 1, MAX_FOUL_DUR)), []
+    for cell in range(len(FOUL_T) + 1):
+        i = cells[t] == cell
+        room = np.arange(MAX_FOUL_DUR + 1) <= (FOUL_T[cell] - 1 if cell < len(FOUL_T) else MAX_FOUL_DUR)
+        c = np.bincount(secs[i], w[i], MAX_FOUL_DUR + 1) + K_SMOOTH * parent * room / (parent * room).sum()
+        c = c / np.maximum(np.average(still[t[i], m[i]], axis=0, weights=w[i]), 0.05) if i.any() else c
+        out.append(c / c.sum())
+    for t in range(1, T_MAX + 1):
+        first = foul_race(out[cells[t]], shots[t], p_noshot[t], t)[0].sum(1)
+        pol_def[t, margin] = np.minimum(pol_def[t, margin] / first[:, None], 0.98)
+    return [x.tolist() for x in out]
 
 
 def _band(m: np.ndarray) -> np.ndarray:
@@ -459,16 +489,6 @@ def estimate(data: dict[str, pd.DataFrame], weights: dict[str, float],
     tov = defend[defend.off_action == "turnover"]
     dur_to = [_pmf(elapsed(d.start_clock, d.end_clock), d.w, 1, MAX_DUR)
               for d in (tov[~tov.sc_off], tov[tov.sc_off])]
-    fouls = p[(p.def_action != "defend") & ~chased]
-    secs = elapsed(fouls.start_clock, fouls.first_def_foul_clock, MAX_FOUL_DUR)
-    parent = np.array(_pmf(secs, fouls.w, 1, MAX_FOUL_DUR))
-    dur_foul = []
-    for cell in range(len(FOUL_T) + 1):
-        i = np.searchsorted(FOUL_T, fouls.t) == cell
-        room = np.arange(MAX_FOUL_DUR + 1) <= (FOUL_T[cell] - 1 if cell < len(FOUL_T) else MAX_FOUL_DUR)
-        c = np.bincount(secs[i], fouls.w.to_numpy()[i], MAX_FOUL_DUR + 1)
-        c = c + K_SMOOTH * parent * room / (parent * room).sum()
-        dur_foul.append((c / c.sum()).tolist())
 
     # offense policy: what coaches choose when not fouled first
     # (running out the clock is a choice only for a team that is ahead; trailing or tied, a
@@ -489,6 +509,10 @@ def estimate(data: dict[str, pd.DataFrame], weights: dict[str, float],
     d["cat"] = np.where(np.where(chased, stayed, d.def_action == "defend"), "defend", "foul")
     d["fd"] = d.ftg_def_start.clip(0, 1)
     pol_def = _smoothed_policy(d, ["defend", "foul"], extra="fd")[..., 1]  # [t, m, fd]
+    fouls = p[(p.def_action != "defend") & (p.margin_start <= 0)]
+    timing = (dur_norm, np.array(dur_hold_on), np.array(hold_off_u))
+    dur_foul = _tries_to_foul(fouls, elapsed(fouls.start_clock, fouls.first_def_foul_clock, MAX_FOUL_DUR),
+                              pol_def, pol_off, timing, p_noshot)
 
     # incidental fouls: the defense defended (no intentional foul), had no foul to give, and
     # still fouled before any shot, sending the offense to the line (off_action 'other')

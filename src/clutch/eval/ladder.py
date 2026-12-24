@@ -295,8 +295,8 @@ def tables(out: dict) -> dict[str, list[str]]:
 
 
 def verdicts(out: dict) -> dict[str, str]:
-    """Each step of the ladder, for every seed at once: yes, no, or partly (right direction, but less than
-    half the size it should be)."""
+    """Each step of the ladder, for every seed at once: yes, no, or partly (3s: right direction, but less than
+    half the size it should be; fouls: always the right player, but not often enough)."""
     g = [out["grades"][n]["average"] for n in out["names"]]
     foul, three = out["edge"]["foul"], out["edge"]["three"]
     worse, better = (next(v for k, v in three.items() if f"3s {w} by" in k) for w in ("worse", "better"))
@@ -305,9 +305,11 @@ def verdicts(out: dict) -> dict[str, str]:
     moves = {n: better[n]["edge"] - worse[n]["edge"] for n in ("exact", *out["names"])}
     size = min(moves[n] for n in out["names"]) / moves["exact"]
     yes = lambda ok: "yes" if ok else "no"                                                 # noqa: E731
+    each = [v[n] for v in foul.values() for n in out["names"]]
     return {
         "tabular": yes(all(x["within_tie"] >= 0.95 and x["error_pp"] < 1 for x in g)),
-        "foul": yes(all(v[n]["up3_him"] > 0.8 for v in foul.values() for n in out["names"])),
+        "foul": "yes" if all(x["up3_him"] > 0.8 for x in each) else "partly"
+        if all(x["up3_him"] >= 0.95 * x["up3_foul"] for x in each) else "no",
         "three": "yes" if size > 0.5 else "partly" if size > 0 else "no",
         "support": yes(err[True] > err[False])}
 
@@ -325,14 +327,9 @@ def write(out: dict) -> None:
     error = span([x["error_pp"] for x in avg], "{:.2f}".format)
     him = span([x[n]["up3_him"] for x in out["edge"]["foul"].values() for n in out["names"]],
                lambda x: f"{100 * x:.0f}%")
+    him_exact = span([x["exact"]["up3_him"] for x in out["edge"]["foul"].values()],
+                     lambda x: f"{100 * x:.0f}%")
     moved = span([move(n) for n in out["names"]], "{:+.2f}".format)
-    before = [_run(f"dqn_s{i}") for i in range(3)]
-    ablation = ""
-    if all(before):
-        last = [x["history"][-1]["unseen"] for x in before]
-        now = [_run(n)["history"][-1]["unseen"] for n in out["names"]]
-        ablation = (f" ({np.mean([x['regret_pp'] for x in last]):.3f} points per decision before, "
-                    f"{np.mean([x['regret_pp'] for x in now]):.3f} after)")
     lines = f"""# The DQN (week 6)
 
 One network that takes the game situation and both lineups, and returns the win probability of every \
@@ -340,9 +337,9 @@ action. Double DQN, dueling heads, prioritized replay and action masking, writte
 ([dqn.py](../src/clutch/agents/dqn.py)). It learns from simulated games only. With the lineups fixed, \
 the game is small enough to solve exactly, so the exact answers are used to grade it, never to train it.
 
-**Why a network, if the exact answer exists?** Solving one pair of lineups takes about 1.4 seconds. The \
-network covers every pair at once and answers instantly, with no solver, which is what lets the \
-dashboard react to each change of player.
+**Why a network, if the exact answer exists?** Solving one pair of lineups takes a few seconds on a \
+laptop. The network covers every pair at once and answers instantly, with no solver, which is what lets \
+the dashboard react to each change of player.
 
 ## The validation ladder
 
@@ -351,7 +348,7 @@ dashboard react to each change of player.
 | 1. With league-average players it agrees with the exact solution in ≥ 95% of states, error < 1 pp | \
 {mark[v['tabular']]} {agree}, error {error} pp |
 | 2a. Up 3 late, it fouls their worst free-throw shooter in particular | \
-{mark[v['foul']]} in {him} of those states |
+{mark[v['foul']]} in {him} of those states (exact answer: {him_exact}); when it fouls, it is always him |
 | 2b. Down 3, a better 3-point shooter makes it value the 3 more | \
 {mark[v['three']]} by {moved} pp; the exact answer moves by {move('exact'):+.2f} pp |
 | 3. Unusual lineups are flagged, and it is less accurate on them | {mark[v['support']]} |
@@ -376,6 +373,13 @@ Seed 0 is the one in the dashboard, chosen before any results.
 
 {chr(10).join(t['foul'])}
 
+Whenever the network fouls up 3, it fouls their worst free-throw shooter. Where it falls short is how \
+often it fouls: from 14 to 20 seconds it defends in some states where the exact answer fouls. These are \
+close calls, worth about 0.2 points of win probability each (the foul has to come before the offense \
+shoots, and with that much time it often does not). Against the typical five they cost seed 0 0.06 points \
+per state from 3 to 24 seconds, and seeds 1 and 2 0.03. With 3 to 13 seconds left it fouls in every \
+state, as it should.
+
 **Our shooter, down 3.** 5 to 60 seconds left. The first two changes touch only the star's 3-point \
 percentages; the last two swap in a real player with all his other skills.
 
@@ -392,7 +396,9 @@ neighboring situations together, so the first layer now also sees every clock in
 margin and side of the ball. Down 3 in the last minute, when 3 or 2 matters by more than half a point, \
 the network went from right 75% of the time to 84% (mean of three seeds, on the matchups used to choose \
 settings). It did not make the network notice the shooter, and it left the overall loss about the \
-same{ablation}.
+same (0.033 points per decision before, 0.032 after). Those runs used the earlier version of the simulator \
+(before the fixes of December 2026: the chase, rebound time, the foul against the shot) and were not \
+repeated.
 
 ## 3. Lineups unlike the training data
 
@@ -404,15 +410,16 @@ then shows a warning.
 ## Settings
 
 One change at a time from a base (10 million decisions each, one seed), graded on 24 other unseen \
-matchups. The final settings are `lr 3e-3` and `tau 0.15` with 20 million decisions. Differences of a \
-few hundredths are within the spread between seeds. Plain replay did at least as well as prioritized \
-replay here; prioritized stayed because it was the planned design, not because it won.
+matchups. The final settings are `lr 3e-3` and `tau 0.15`, now with 40 million decisions. The sweep ran on \
+the earlier version of the simulator, before the fixes of December 2026, and was not repeated. \
+Differences of a few hundredths are within the spread between seeds. Plain replay did at least as well as \
+prioritized replay here; prioritized stayed because it was the planned design, not because it won.
 
 {chr(10).join(t['sweep'])}
 
 **Sanity check.** Stable-Baselines3's own DQN on the same environment and grading: {t['sb3'][0]}. It \
 learns the same game but gets less out of it: it has no action masking, dueling head or prioritized \
-replay, and it is trained on fewer decisions because it runs far slower.
+replay, and it is trained on fewer decisions because it runs about half as fast.
 
 The sweep ran on a laptop. The same command runs as an Azure ML job \
 ([infra/README.md](../infra/README.md)); that part is written and checked offline but has not been run \

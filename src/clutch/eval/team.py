@@ -14,7 +14,8 @@ import copy
 import numpy as np
 import pandas as pd
 
-from clutch.db import connect
+from clutch import config
+from clutch.features.segments import usable_games
 from clutch.sim.params import season_weights
 
 K = {"fg2": 300.0, "fg3": 300.0, "ft": 200.0, "oreb": 300.0}   # pseudo-attempts at league level
@@ -32,36 +33,24 @@ def _expit(x):
 def fetch_counts(seasons: list[str]) -> pd.DataFrame:
     """Made/attempted by season and offensive team: 2s, 3s, FTs, and offensive rebounds of
     missed field goals (team rebounds included, as in the simulator)."""
-    with connect() as conn:
-        args = {"s": seasons}
-        shots = pd.read_sql(
-            """SELECT q.season, e.team_id, 'fg' || e.shot_value AS stat,
-                      count(*) AS att, sum(e.shot_made::int) AS made
-               FROM staging.events e JOIN staging.game_quality q USING (game_id)
-               WHERE q.use_for_model AND q.season = ANY(%(s)s) AND e.etype = 'fg'
-               GROUP BY 1, 2, 3""", conn, params=args)
-        fts = pd.read_sql(
-            """SELECT q.season, e.team_id, 'ft' AS stat, count(*) AS att, sum(e.shot_made::int) AS made
-               FROM staging.events e JOIN staging.game_quality q USING (game_id)
-               WHERE q.use_for_model AND q.season = ANY(%(s)s) AND e.etype = 'ft'
-                 AND e.ft_kind = 'normal'
-               GROUP BY 1, 2""", conn, params=args)
-        oreb = pd.read_sql(
-            """SELECT q.season,
-                      CASE WHEN e.rebound_kind = 'off' THEN e.team_id
-                           WHEN e.team_id = g.home_team_id THEN g.away_team_id
-                           ELSE g.home_team_id END AS team_id,
-                      'oreb' AS stat, count(*) AS att,
-                      count(*) FILTER (WHERE e.rebound_kind = 'off') AS made
-               FROM staging.events e
-               JOIN staging.game_quality q USING (game_id)
-               JOIN raw.games g USING (game_id)
-               WHERE q.use_for_model AND q.season = ANY(%(s)s) AND e.etype = 'rebound'
-                 AND e.rebound_kind IN ('off', 'def') AND e.rebound_shot_value IN (2, 3)
-               GROUP BY 1, 2""", conn, params=args)
-    out = pd.concat([shots, fts, oreb], ignore_index=True)
-    out["team_id"] = out.team_id.astype("int64")
-    return out
+    g = usable_games()
+    g = g[g.season.isin(seasons)]
+    e = pd.read_parquet(config.PROCESSED_DIR / "events.parquet",
+                        columns=["game_id", "team_id", "etype", "shot_value", "shot_made", "ft_kind",
+                                 "rebound_kind", "rebound_shot_value"],
+                        filters=[("etype", "in", ["fg", "ft", "rebound"]),
+                                 ("game_id", "in", list(g.game_id))])
+    e = e.merge(g[["game_id", "season", "home_team_id", "away_team_id"]], on="game_id")
+    other = np.where(e.team_id == e.home_team_id, e.away_team_id, e.home_team_id)
+    fg = e[e.etype == "fg"]
+    ft = e[(e.etype == "ft") & (e.ft_kind == "normal")]
+    rb = e.assign(team_id=np.where(e.rebound_kind == "off", e.team_id, other), made=e.rebound_kind == "off")
+    rb = rb[(rb.etype == "rebound") & rb.rebound_kind.isin(["off", "def"])
+            & rb.rebound_shot_value.isin([2, 3])]
+    x = pd.concat([fg.assign(stat="fg" + fg.shot_value.astype(int).astype(str), made=fg.shot_made),
+                   ft.assign(stat="ft", made=ft.shot_made), rb.assign(stat="oreb")])
+    out = x.assign(made=x.made.astype(int), team_id=x.team_id.astype("int64"))
+    return out.groupby(["season", "team_id", "stat"]).made.agg(att="size", made="sum").reset_index()
 
 
 def team_rates(counts: pd.DataFrame, team_id: int, seasons: list[str],

@@ -13,8 +13,6 @@ import streamlit as st
 
 BLUE, ORANGE, GRAY, TEXT, TEXT_2 = "#257de0", "#f47230", "#9a9a9a", "#191919", "#666666"
 GRID = "#e6e6e6"
-MUST_FOUL = ("Not fouling is not an option here: "
-             "the shot clock is off, so they can run out the clock.")
 LEGEND = alt.Legend(orient="top", title=None, labelLimit=0, direction="vertical")     # fits any width
 
 
@@ -149,9 +147,11 @@ def explain(info: dict) -> None:
         "within 6, is compared with the best action in the same situation, according to the exact Phase 1 "
         "model. A choice is right if it is within a quarter point of win probability of the best one. "
         "Comparisons are with that season's average coach in the same situations, so hard ones do not "
-        "count against anyone. Possessions that start with 3 seconds or less are left out: there is no time "
-        "to choose. A team that is ahead with the shot clock off and shoots anyway is compared with keeping "
-        "the ball, which usually means being fouled. Playoffs are included, and games through "
+        "count against anyone. Possessions that start with under 4 seconds left are left out: there is no "
+        "time to choose. A team that is ahead with the shot clock off and shoots anyway is compared with "
+        "keeping the ball, which usually means being fouled, and its shot is priced as a dunk, a layup or a "
+        "jumper. A team that is behind with the shot clock off counts as fouling unless it let the clock "
+        "run. Playoffs are included, and games through "
         f"{day(info['through'])}.")
     st.caption(
         "**What it cannot see.** Who is on the floor, which play was called, and whether the players "

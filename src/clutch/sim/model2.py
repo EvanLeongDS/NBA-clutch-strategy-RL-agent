@@ -43,14 +43,17 @@ from clutch.sim.model import (
     RUSH,
     M,
     T,
+    _by_buzzer,
     _ft_sequences,
     _per_margin,
     chase_weights,
+    foul_race,
 )
 
 OFF2 = ("first_look", "shoot2", "shoot3", "rim", "mid", "corner3", "above3", "star2", "star3",
         "hold2", "hold3", "hold_star2", "hold_star3", "run_out", "timeout")
 DEF2 = ("defend", "foul", "foul_worst")
+COACH_ACTIONS = np.array([OFF2.index(a) for a in ("shoot2", "shoot3", "hold2", "hold3", "run_out")])
 ACTIONS2 = OFF2 + DEF2
 HUNTS, HOLDS = OFF2[:9], OFF2[9:13]
 RUN_OUT, TIMEOUT = OFF2.index("run_out"), OFF2.index("timeout")
@@ -325,17 +328,16 @@ class Solver2:
         return rate * before[..., None], tov * before, alive
 
     def _wait_weights(self, k: int, t: int):
-        """foul_worst: P(foul him in second d), P(a shot of type j first), P(a turnover first), P(none of it
-        by WAIT), for an offense that attacks (tied or trailing), leads by 1-3, or leads by 4 or more."""
+        """foul_worst against a leader that is being chased: P(foul him in second d), P(a shot of type j
+        first), P(a turnover first), P(none of it by WAIT), for a lead of 1-3 and of 4 or more."""
         cell = int(np.searchsorted(CHASE_T, t))
         if (k, cell) not in self._waits:
             o, out = self.off[1], []
-            look = self.p.look[1, k][(ZONE_OF >= 2).astype(int), : WAIT + 1].T * o.share[0, 2]     # [d, type]
             rim = np.where(np.arange(8) < 2, o.share[0, 4], 0.0)
-            for g in (None, 0, 1):
-                h = None if g is None else self.p.chase[cell, g][:, : WAIT + 1]
-                r = look.copy() if g is None else h[2][:, None] * rim / rim.sum()
-                lost = np.zeros(WAIT + 1) if g is None else h[1].copy()
+            for g in (0, 1):
+                h = self.p.chase[cell, g][:, : WAIT + 1]
+                r = h[2][:, None] * rim / rim.sum()
+                lost = h[1].copy()
                 c = np.full(WAIT + 1, o.catch_worst[0])
                 c[0] = lost[0] = 0.0
                 r[0] = 0.0
@@ -429,8 +431,11 @@ class Solver2:
         return self.R[np.maximum(t - d, 0), p, np.select([phase == LATE, phase == QUICK], [2 + k, 4], k)]
 
     # -- one time step ---------------------------------------------------------------------------
-    def _coach_like(self, t: int, p: int, k: int, rsel, to_val, want_star: bool):
-        """Values of shoot2, shoot3, hold2, hold3 (and star holds) with v1's clock model."""
+    def _coach_like(self, t: int, p: int, k: int, rsel, to_val, want_star: bool, want_wait: bool = False):
+        """Values of shoot2, shoot3, hold2, hold3 (and star holds) with v1's clock model; of the first four
+        when the defense tries to foul before the shot; and, when self defends (p = 1), of the first four
+        when self waits for the worst free-throw shooter to touch it (or for WAIT seconds, then fouls
+        whoever has it), also before the shot (with want_wait, for p = 1 only)."""
         prm, o = self.p, self.off[p]
         off = t < CHASE_OFF
         dn = rsel.shape[0]
@@ -441,7 +446,18 @@ class Solver2:
             pu = prm.hold_off_u[u]
             last = np.zeros(dn)
             last[t - u - 1] = pu / pu.sum()
-        shot = np.empty((n, *SHAPE), np.float32)
+        shot, raced = np.empty((n, *SHAPE), np.float32), np.empty((4, *SHAPE), np.float32)
+        ns, wants = prm.noshot[k, t], prm.dur_foul[np.searchsorted(FOUL_T, t)]
+        want_wait = want_wait and p == 1
+        waited = np.empty((4, *SHAPE), np.float32) if want_wait else None
+        if want_wait:
+            cw = o.catch_worst[0]
+            catch = np.r_[0.0, cw * (1 - cw) ** np.arange(WAIT)]                # he touches it in second d
+            wait = catch.copy()
+            wait[WAIT] += (1 - cw) ** WAIT                                      # or nobody waits longer
+            told = _by_buzzer(np.r_[wait, np.zeros(max(dn + 1 - len(wait), 0))], t)[: dn + 1]
+            him = np.r_[catch, np.zeros(max(dn + 1 - len(catch), 0))][: dn + 1] * (np.arange(dn + 1) <= t)
+            him = him / np.maximum(told, 1e-12)                                 # share of fouls on him
         for c, sl in enumerate(SLICES[p]):
             w = np.zeros((6, dn, 8))
             hd = last if off else prm.dur_hold_on[0 if t > HOLD_T else 2 if c > 3 else 1][1:][: len(d)].copy()
@@ -454,10 +470,22 @@ class Solver2:
                 star = o.late[0, c, js] * (js % 2 == 0)
                 w[4 + vi][:, js] = hd[:, None] * star / star.sum()
             shot[:, sl] = np.tensordot(w[:n].astype(np.float32), rsel[:, :, sl], axes=((1, 2), (0, 1)))
+            when = w[:4].sum(2)                                                      # [choice, d = 1 .. dn]
+            first, late = foul_race(wants, np.pad(when, ((0, 0), (1, 0))), ns, t)
+            late = w[:4] * (late[:, 1:] / np.maximum(when, 1e-12))[:, :, None]
+            fouled = self.RF[t - d, p, 0][:, sl]
+            raced[:, sl] = np.tensordot(first[:, 1:].astype(np.float32), fouled, axes=(1, 0)) \
+                + np.tensordot(late.astype(np.float32), rsel[:, :, sl], axes=((1, 2), (0, 1)))
+            if want_wait:
+                first, late = foul_race(wait, np.pad(when, ((0, 0), (1, 0))), ns, t)
+                late = w[:4] * (late[:, 1:] / np.maximum(when, 1e-12))[:, :, None]
+                h = him[1:, None, None, None, None, None]
+                on = (h * self.RF[t - d, p, 1][:, sl] + (1 - h) * fouled).astype(np.float32)
+                waited[:, sl] = np.tensordot(first[:, 1:].astype(np.float32), on, axes=(1, 0)) \
+                    + np.tensordot(late.astype(np.float32), rsel[:, :, sl], axes=((1, 2), (0, 1)))
         m_off = np.arange(NM) if p == 0 else np.arange(NM)[::-1]
         pt = _expit(prm.p_to[int(off)][m_off] + o.tov[0])[:, None, None, None, None]
-        ns = prm.noshot[k, t]
-        return pt * to_val + (1 - pt) * ((1 - ns) * shot + ns * self.end)
+        return pt * to_val + (1 - pt) * ((1 - ns) * shot + ns * self.end), raced, waited
 
     def _hunt_values(self, t: int, k: int, rsel, vflip):
         prm, o = self.p, self.off[0]
@@ -483,9 +511,11 @@ class Solver2:
         dt = np.arange(1, DMAX + 1)
         to_val = np.tensordot(prm.dur_to[int(t < CHASE_OFF)][1:], V[np.maximum(t - dt, 0), 1 - p, 0],
                               axes=(0, 0))
-        pmf = prm.dur_foul[np.searchsorted(FOUL_T, t)]
-        fd = np.arange(1, len(pmf))
-        foul = np.tensordot(pmf[1:], self.RF[np.maximum(t - fd, 0), p, 0], axes=(0, 0))
+        m_off = np.arange(NM) if p == 0 else np.arange(NM)[::-1]
+        po = prm.policy_off[t][m_off]
+        c, raced, waited = self._coach_like(t, p, k, rsel, to_val, p == 0 and full, p == 1 and full)
+        mix = po[:, :4] / np.maximum(po[:, :4].sum(1, keepdims=True), 1e-12)
+        foul = np.einsum("mi,im...->m...", mix, raced)
         ran = self.end                                                      # nobody scores again
         rim = np.where(np.arange(8) < 2, self.off[p].share[0, 4], 0.0)
         for g, cell in ((0, 4), (1, 5)):                                    # going after a leader
@@ -501,15 +531,12 @@ class Solver2:
             ahead = (MARGINS > 0 if p == 0 else MARGINS < 0)[:, None, None, None, None]
             ran = np.where(ahead, stay + keep[-1] * self.end, self.end)
         inc = np.tensordot(prm.dur_inc[1:], self.RF[np.maximum(t - dt, 0), p, 0], axes=(0, 0))
-        m_off = np.arange(NM) if p == 0 else np.arange(NM)[::-1]
         pi = np.zeros(SHAPE)
         pi_m = prm.p_inc[t][m_off][:, None, None, None]
         if p == 0:
             pi[:, :, 0] = pi_m
         else:
             pi[:, 0] = pi_m
-        c = self._coach_like(t, p, k, rsel, to_val, want_star=p == 0 and full)
-        po = prm.policy_off[t][m_off]
         qc = np.einsum("mi,im...->m...", po[:, :4], c[:4]) + po[:, 4][:, None, None, None, None] * ran
         qc = pi * inc + (1 - pi) * qc
         pf = np.empty(SHAPE)
@@ -533,14 +560,14 @@ class Solver2:
             if k == 0:
                 q[TIMEOUT][..., 1:, :] = V[t, 0, 1][..., :-1, :]
             return q, coach
-        # the opponent attacks: self may defend, foul whoever has it, or wait for the worst shooter
+        # the opponent has the ball: self may defend, foul whoever has it, or wait for the worst shooter.
+        # Against a team that has to score, the wait races its shot like any foul (in _coach_like).
         wd = np.arange(1, WAIT + 1)
         idx = np.maximum(t - wd, 0)
-        r_wait = self._after_shot(t, 1, k, wd)
-        worst = np.empty(SHAPE, np.float32)
-        rows = (slice(M, NM), slice(M - 3, M), slice(0, M - 3))     # it attacks, leads by 1-3, by 4+
-        for sl, r_now, (catch, shot, lost, never) in zip(
-                rows, (r_wait, self.R[idx, 1, 6], self.R[idx, 1, 6]), self._wait_weights(k, t), strict=True):
+        worst = np.einsum("mi,im...->m...", mix, waited).astype(np.float32)
+        rows = (slice(M - 3, M), slice(0, M - 3))                   # it leads by 1-3, by 4+
+        for sl, (catch, shot, lost, never) in zip(rows, self._wait_weights(k, t), strict=True):
+            r_now = self.R[idx, 1, 6]
             shot = shot[1:] * (wd <= t)[:, None]
             worst[sl] = np.tensordot(catch[1:], self.RF[idx, 1, 1][:, sl], axes=(0, 0)) \
                 + np.tensordot(shot, r_now[:, :, sl], axes=2) \
@@ -556,10 +583,10 @@ class Solver2:
             return coach if rule == "coach" else np.nanmax(q, axis=0)
         return np.take_along_axis(q, rule[t, k][None].astype(int), axis=0)[0]
 
-    def solve(self, t_max: int = T) -> Solver2:
-        """Fill V (and Q, unless both rules are 'coach') for t = 1 .. t_max."""
+    def solve(self, t_max: int = T, keep_q: bool = False) -> Solver2:
+        """Fill V for t = 1 .. t_max, and Q for every rule but 'coach' (with keep_q, for that too)."""
         prm = self.p
-        full = [not (isinstance(r, str) and r == "coach") for r in (self.off_rule, self.def_rule)]
+        full = [keep_q or not (isinstance(r, str) and r == "coach") for r in (self.off_rule, self.def_rule)]
         self._after_events(0)
         side_self, side_opp = np.sign(MARGINS) + 1, np.sign(-MARGINS) + 1
         for t in range(1, t_max + 1):

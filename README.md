@@ -6,7 +6,7 @@ A "clutch" situation here is the last 2:00 of the 4th quarter or overtime with t
 
 **Status:** both phases are done ([results/RESULTS.md](results/RESULTS.md)).
 
-- **Phase 1 (weeks 1 to 3):** data, a simulator that passes its validation gate on a held-out season, exact and Q-learning agents, and the evaluation against real coaches. Inside that simulator the optimal policy is worth about 1.2 wins per team per season.
+- **Phase 1 (weeks 1 to 3):** data, a simulator that passes its validation gate on a held-out season, exact and Q-learning agents, and the evaluation against real coaches. Inside that simulator the optimal policy is worth about 0.7 wins per team per season.
 - **Phase 2 (weeks 4 to 7):** the ten real players, shot locations, timeouts, and a Deep Q-Network. In the more detailed simulator the Phase 1 policy is worth 0.8 wins and the best policy 1.3. Knowing who is on the floor accounts for only 0.02 of that. The network passes three of its four checks: it does not react enough to who takes the shot when down 3.
 - **Not run yet:** the dashboard is ready for Azure Container Apps but not deployed. The network was trained on a laptop; the Azure ML jobs in [`infra/aml/`](infra/aml/) are written and checked offline only.
 
@@ -85,12 +85,15 @@ Within the games used, possessions that start or end at an inferred boundary are
 
 State: seconds left (0–120), score margin, possession, and each team's foul to give. At each possession the defense chooses first (intentional foul or defend), then the offense chooses `shoot2`, `shoot3`, `hold2`, `hold3` (run the clock, then shoot) or `run_out` (shot clock off). The opponent always plays the empirical coach policy. Every rate comes from the clutch data:
 
-- make and shooting-foul rates by shot type, game clock, and **tempo**: shots that end a hold come late in the shot clock and go in far less often (2s: 40% vs 54%),
-- and-ones, FT% (intentional-foul trips separately), offensive rebounds after missed 2s, 3s and FTs,
+- make and shooting-foul rates by shot type, game clock, and **tempo**: shots that end a hold come late in the shot clock and go in far less often (2s: 40% vs 55%),
+- **shot quality by score**: defenses give a team down 4 or more easier 2s and guard a one-possession game harder; and **rushed shots**: a team that gets the ball with 4 seconds or less makes far fewer,
+- and-ones, FT% (intentional-foul trips separately), offensive rebounds after missed 2s, 3s and FTs; after an offensive rebound a team puts it back at once or resets quickly, and a miss takes a second or two to be rebounded,
 - turnover rate by offense margin (a team up 10 lets the shot clock run out),
+- **the chase**: a team that is behind with the shot clock off has to go after the ball. Second by second, that ends in a foul, a steal or a layup, as measured, and letting the leader run out the clock is the other choice,
+- **the foul race**: a foul on a team that is tied or behind (up 3 late, or using a foul to give) has to come before its shot. The seconds to the foul race the seconds to the shot that team usually takes, so a defense up 3 that wants to foul gets there first about 70 to 90% of the time,
 - **incidental fouls**: when the defense has no foul to give, it still fouls before any shot at an empirical rate by time and margin, for coaches and the agent alike,
 - **no shot before the buzzer**: with a few seconds left a team that needs to score often can't get a shot off (62% of possessions that start with under 2 s, 6% with 3 s, under 2% after 5 s, measured on teams tied or down 1 to 3). It applies to every policy, so the agent gets no credit for always getting a shot away,
-- possession lengths, time to an intentional foul, and the coach policies, smoothed hierarchically.
+- possession lengths by clock and score, time to an intentional foul, and the coach policies, smoothed hierarchically.
 
 [`model.py`](src/clutch/sim/model.py) solves it exactly by backward induction (every event takes at least a second, so one pass from t = 1 to 120 is exact). [`env.py`](src/clutch/sim/env.py) is the same model as a Monte Carlo simulator, and a test checks that the two agree.
 
@@ -101,11 +104,16 @@ For every real game, the first possession that starts inside the last 2:00 of th
 | Held-out 2025-26 (432 games) | |
 |---|---|
 | Actual win rate, team with the ball | 50.2% |
-| Simulator | 48.8% (−1.5 pp; gate: within 2) |
-| Brier score: simulator / historical lookup | 0.1568 / 0.1572 |
+| Simulator | 48.6% (−1.6 pp; gate: within 2) |
+| Brier score: simulator / historical lookup | 0.1570 / 0.1572 |
 | Margin rows inside the 95% interval | 12 of 13 |
+| Every possession of the last 2:00 (4,819): mean gap / log loss against a lookup | −0.1 pp / 0.341 vs 0.345 |
+| Situations (score × clock) inside the 95% interval | 29 of 30 |
+| Choices whose value is inside the real win rate's 95% interval (all seasons) | 46 of 53 |
 
 ![calibration](results/figures/validation_calibration.png)
+
+The last three checks were added in December 2026: a test at 2:00 alone missed errors in the last seconds and in choices real coaches rarely make.
 
 The first version failed: it overrated whichever team was ahead by about 2 points. Four fixes, each backed by the data:
 1. Held shots got the same make rate as normal shots. Leading teams hold on 39% of possessions, so the leader was too efficient.
@@ -119,56 +127,57 @@ Exact backward induction gives the win probability of every action in every stat
 
 | Situation | Optimal | Win % optimal / coach |
 |---|---|---|
-| Up 3, on defense, 10 s | foul | 96.6% / 92.5% (coaches foul 35% of the time) |
-| Down 3, ball, 30 s | shoot a 3 at normal pace | 15.3% / 12.1% |
-| Down 1, ball, 15 s | shoot a 2 now, don't hold | 45.4% / 37.6% |
-| Tied, ball, 20 s | shoot a 2 now | 67.2% vs 65.4% for holding |
+| Up 3, on defense, 5 s | foul | 95.8% / 93.4% (coaches go for the foul about half the time) |
+| Up 3, on defense, 10 s | defend, narrowly | 92.8% vs 92.0% for fouling |
+| Down 3, ball, 30 s | shoot a 3 at normal pace | 14.5% / 12.6% |
+| Down 1, ball, 15 s | shoot a 2 now, don't hold | 42.3% / 37.2% |
+| Tied, ball, 20 s | shoot a 2 now | 64.1% vs 63.6% for holding |
 
 ![optimal policy](results/figures/optimal_policy.png)
 
-Adding the 2025-26 season to the fit changes none of the 5,253 clear decisions (those where the best action is at least 1 pp better).
+Adding the 2025-26 season to the fit changes none of the 4,012 clear decisions (those where the best action is at least 1 pp better, margin within 6).
 
 ### Q-learning
 
-A tabular Q-learning agent learns from simulated games only, never from the model's equations, and is scored against the exact answer ([results/QLEARNING.md](results/QLEARNING.md)). After 10 million episodes (16 minutes):
+A tabular Q-learning agent learns from simulated games only, never from the model's equations, and is scored against the exact answer ([results/QLEARNING.md](results/QLEARNING.md)). After 30 million episodes (about 70 minutes of computing on a laptop):
 
 | | |
 |---|---|
-| Agreement with the exact policy, clear decisions | 90.4% |
-| Mean win probability lost per decision (regret) | 0.14 pp |
-| Mean \|Q − Q*\| | 0.0065 |
+| Agreement with the exact policy, clear decisions | 91.2% |
+| Mean win probability lost per decision (regret) | 0.11 pp |
+| Mean \|Q − Q*\| | 0.0053 |
 
 ![Q-learning convergence](results/figures/qlearning_convergence.png)
 
-The decisions it still gets wrong are mostly in close games (84% within 2 points), where each simulated game is nearly a coin flip and the best action's edge is small. The first version used exploring starts with a random state but an ε-greedy first action. Its agreement peaked at 86% and then slid back to 81% once ε hit its floor, because rarely chosen actions stopped being updated. Randomizing the first action as well fixed it. The exact solver produces the whole table in about 0.1 seconds, which is why it is the reference policy for Phase 1 and why the DQN waits for Phase 2's state, which is too rich to enumerate.
+The decisions it still gets wrong are mostly in close games (96% within 2 points), where each simulated game is nearly a coin flip and the best action's edge is small. The first version used exploring starts with a random state but an ε-greedy first action. Its agreement peaked at 86% and then slid back to 81% once ε hit its floor, because rarely chosen actions stopped being updated. Randomizing the first action as well fixed it. The exact solver produces the whole table in under a second, which is why it is the reference policy for Phase 1 and why the DQN waits for Phase 2's state, which is too rich to enumerate.
 
 ## Evaluation against real coaches (week 3)
 
 Every number here is measured inside the simulator, so it is an upper bound on what a real team would gain ([results/EVALUATION.md](results/EVALUATION.md); intervals are 95% bootstrap intervals over games, 100 refits).
 
-**The optimal policy is worth about 1.2 wins per team per season.** One team switches policy at the first close state inside 2:00 while its opponent keeps playing like real coaches. 35% of regular-season games reach that state.
+**The optimal policy is worth about 0.7 wins per team per season.** One team switches policy at the first close state inside 2:00 while its opponent keeps playing like real coaches. 35% of regular-season games reach that state.
 
 | Policy | Win % in games close at 2:00 | Wins per team per 82 games, vs real coaches |
 |---|---|---|
-| Optimal | 54.3% | +1.23 (1.17 to 1.31) |
+| Optimal | 52.3% | +0.67 (0.63 to 0.78) |
 | Real coaches | 50.0% | reference |
-| Always shoot 2 right away | 51.5% | +0.44 (0.32 to 0.55) |
-| Never foul | 50.3% | +0.08 (0.06 to 0.09) |
-| Always shoot 3 right away | 46.3% | −1.06 (−1.26 to −0.81) |
-| Always foul when trailing | 45.7% | −1.24 (−1.32 to −1.16) |
-| Random | 37.6% | −3.55 (−3.77 to −3.40) |
+| Always shoot 2 right away | 51.0% | +0.28 (0.16 to 0.41) |
+| Never foul | 48.9% | −0.31 (−0.34 to −0.27) |
+| Always shoot 3 right away | 47.8% | −0.62 (−0.79 to −0.42) |
+| Always foul when trailing | 47.7% | −0.67 (−0.76 to −0.55) |
+| Random | 39.2% | −3.11 (−3.32 to −2.96) |
 
-**Where the wins go.** Scoring every real clutch decision against the optimal action gives the same answer a second way: 1.11 wins lost per team per season (1.06 to 1.18), two thirds of it with the ball. The costliest habits:
+**Where the wins go.** Scoring every real clutch decision against the optimal action gives the same answer a second way: 0.67 wins lost per team per season (0.62 to 0.79), 85% of it with the ball. The costliest habits:
 
-- **Not fouling when up 3 in the last 12 seconds.** Coaches foul 24% of the time; the model says always. That costs 0.12 wins per team per season, the largest single leak.
-- **Shooting 3s when down 1 late.** Coaches take a 3 on 29% of those possessions; a 2 wins the game just the same and goes in far more often (0.11 wins).
-- **Holding for the last shot when tied with 13 to 60 seconds left.** The model prefers shooting now (when ahead it is closer to a toss-up). Part of that is selection bias: held possessions end in late, contested shots (see the caveats).
+- **Shooting 3s when down 1 late.** Coaches take a 3 on 29% of those possessions (24 seconds or less); a 2 wins the game just the same and goes in far more often (0.085 wins).
+- **Not fouling when up 3 in the last 10 seconds.** Coaches foul 24% of the time; the model says to in 94% of those states, and always with 9 seconds or less (0.050 wins).
+- **Holding for the last shot when tied with 25 to 90 seconds left.** The model prefers shooting now (when ahead it is closer to a toss-up). Part of that is selection bias: held possessions end in late, contested shots (see the caveats).
 
-**Correction (December 2026).** This list used to include fouling when down 1 or 2 with 13 to 24 seconds left. That was wrong: with the shot clock off, a team that does not foul lets the leader run out the clock. The model rated defending higher because the teams that "defended" in the data mostly got a steal or an early shot before they could foul. When neither came within 8 seconds, teams down 1 to 3 won 0 of 24. The dashboard and the coach ranking correct for this. The simulators and the network are not refit yet, so the numbers in this README and in the reports still include it: without it, the 1.11 wins lost would be about 0.99, and the best policy's gain per close game about 3.9 points instead of 4.3.
+**Corrected in December 2026.** This section used to say the optimal policy was worth about 1.2 wins and that real decisions cost 1.1. An audit found the simulator wrong in several late-game situations. A team that is behind with the shot clock off has to go after the ball, but the old model let it "defend", because the teams that did so in the data mostly got a steal or an early shot before they could foul. It also assumed that a foul on a team that is not ahead always beats that team's shot, which overrated fouling up 3. Shot timing, shot quality by score, rushed shots, second chances and rebound time were refined as well. Both simulators were refit and every agent retrained; all numbers here are from the corrected model.
 
 ![where wins are lost](results/figures/regret_map.png)
 
-**Warriors case study (2023-24 to 2025-26).** Shrunk toward the league, the Warriors' rates were close to average except offensive rebounding (31.3% against 29.9%). Their optimal policy barely moves: it differs from the league's in under 1% of the states they faced. It does not shift toward 3s (34% of their clutch shot decisions, against 33% with league rates), while the Warriors actually took a 3 on 47% of them, more than the rest of the league (42%). Their real decisions cost 1.19 wins per 82 games (0.90 to 1.59), against a league average of 1.06; the intervals overlap.
+**Warriors case study (2023-24 to 2025-26).** Shrunk toward the league, the Warriors' rates were close to average except offensive rebounding (31.3% against 29.9%). Their optimal policy barely moves: it differs from the league's in 1.6% of the states they faced. It leans only slightly toward 3s (33% of their clutch shot decisions, against 30% with league rates), while the Warriors actually took a 3 on 48% of them, more than the rest of the league (43%). Their real decisions cost 0.78 wins per 82 games (0.60 to 1.10), against a league average of 0.64; the intervals overlap.
 
 ![Warriors policy shift](results/figures/gsw_policy_shift.png)
 
@@ -189,8 +198,8 @@ Phase 1 plays every game with average players. Phase 2 puts the ten players on t
 | Validation ladder, three seeds | |
 |---|---|
 | With average players, agrees with the exact policy (target 95%) | ✅ 97 to 98% |
-| Fouls their weakest free-throw shooter in particular | ✅ |
-| Takes more 3s when down 3 with a better shooter | ❌ hardly reacts to who is shooting |
+| Fouls their weakest free-throw shooter in particular | ⚠️ always him when it fouls, but up 3 with 14 to 20 s left it sometimes defends where a foul is better by about 0.2 pp |
+| Takes more 3s when down 3 with a better shooter | ⚠️ in the right direction, but too little: it values the 3 more by 0.01 to 0.45 pp, against 0.74 for the exact answer |
 | Flags unusual lineups, and is less accurate on them | ✅ |
 
 "Agrees" means within 0.25 points of win probability of the best action. On 24 games it never saw, it gets 99% of the clear decisions right (those where the best action leads by a point or more).
@@ -227,13 +236,13 @@ Two dashboard pages show what teams really do in these situations, for any range
 - **Team report:** the record in close games against what the score, clock and ball at 2:00 predict, points per possession, what the team chooses in six typical spots next to everyone else and the model, how often it is right, and its ten costliest decisions, with a switch for the playoffs only.
 - **Coach rankings:** every head coach since 2016-17, ranked by wins per 82 games from better or worse decisions than that season's average coach would make in the same situations.
 
-**Read the ranking with care.** Over a career the difference between coaches is real but small: 0.2 wins per season between first and last, while every team gives up about 1. Most coaches cannot be told apart, and one season says almost nothing, so scores are pulled toward average and shown with their range. The ranking, the checks and the caveats are in [results/COACHES.md](results/COACHES.md). The code is [`eval/coaches.py`](src/clutch/eval/coaches.py) and [`app/coaching.py`](app/coaching.py).
+**Read the ranking with care.** Over a career the difference between coaches is real but small: 0.1 wins per season between first and last, while every team gives up about 0.6. Most coaches cannot be told apart, and one season says almost nothing, so scores are pulled toward average and shown with their range. The ranking, the checks and the caveats are in [results/COACHES.md](results/COACHES.md). The code is [`eval/coaches.py`](src/clutch/eval/coaches.py) and [`app/coaching.py`](app/coaching.py).
 
 ### Live games
 
 The dashboard's *Live games* page follows the games being played. When one is in the clutch (2:00 or less left in the 4th quarter or overtime, score within 6), it opens by itself and shows, every 3 seconds, the best choice for both teams or for the one you follow: each option's win probability, what to do as the clock runs, the win probability so far, and the advice at every play. Any finished game can be replayed the same way.
 
-It reads ESPN's public scoreboard and play-by-play ([`app/live.py`](app/live.py)) and works out who has the ball, fouls to give, timeouts and the ten players on the floor. Checked on 56 finished games against the possessions parsed from stats.nba.com, the ball, score and clock agree in 521 of 530 states, fouls to give in all of those, and lineups in 580 of 583. The feed is unofficial and runs behind the arena. In the last 5 seconds the network is too optimistic about a team that trails by a point or two and has the ball, and the page says so.
+It reads ESPN's public scoreboard and play-by-play ([`app/live.py`](app/live.py)) and works out who has the ball, fouls to give, timeouts and the ten players on the floor. Checked on 56 finished games against the possessions parsed from stats.nba.com, the ball, score and clock agree in 521 of 530 states, fouls to give in all of those, and lineups in 580 of 583. The feed is unofficial and runs behind the arena. In the last 5 seconds the network rates a team that trails by a point or two and has the ball higher than real teams did (about 37% against 25% down 1 with 4 to 5 seconds left), partly because it would play better and partly because the simulator lets a team call a timeout at once, and the page says so.
 
 ### Dashboard, by lineup
 
@@ -251,10 +260,12 @@ python -m clutch.parse              # ~10 min
 python -m clutch.db load            # ~4 min local, ~15 min to Azure B1ms
 python -m clutch.db summary
 
+# from here on no database is needed, only the parquet files clutch.parse writes
+python -m clutch.features.segments  # possessions split at every shot, foul and timeout
 python -m clutch.sim.params         # fit the simulator (2025-26 held out)
 python -m clutch.eval.validate      # validation gate → results/VALIDATION.md
 python -m clutch.eval.policy        # optimal policy → results/POLICY.md
-python -m clutch.agents             # Q-learning vs. the exact solution → results/QLEARNING.md
+python -m clutch.agents             # Q-learning vs. the exact solution → results/QLEARNING.md (~70 min)
 python -m clutch.sim.params --include-holdout --out data/processed/sim_params_full.json   # for future games
 python -m clutch.eval.compare       # policy comparison + bootstrap → results/EVALUATION.md, app/data/ (~15 min)
 python -m clutch.eval.teams         # the dashboard's tables for all 30 teams (~7 min)
@@ -269,7 +280,6 @@ Phase 2 needs no database, only the parquet files `clutch.parse` writes (on Linu
 ```bash
 pip install -e ".[dev,rl,dashboard]"
 python -m clutch.features.lineups build                 # who is on the floor, from substitutions
-python -m clutch.features.segments                      # possessions split at every shot, foul and timeout
 python -m clutch.features.players                       # player and team ratings as of every game
 python -m clutch.features.outcomes                      # outcome models → results/OUTCOME_MODELS.md
 python -m clutch.features.outcomes --include-holdout    # the same, refit on all ten seasons
@@ -279,9 +289,11 @@ python -m clutch.eval.validate2                         # validation gate → re
 
 python -m clutch.agents.dqn key                         # exact answers to grade the network with
 python -m clutch.agents.dqn sweep                       # settings, one change at a time
-python -m clutch.agents.dqn train --name dqn            # train the network
+python -m clutch.agents.dqn train --name dqn            # train the network (40M decisions, about an hour)
+python -m clutch.agents.dqn train --name cross_s1 --seed 1   # two more seeds, to check it is not luck
+python -m clutch.agents.dqn train --name cross_s2 --seed 2
 python -m clutch.agents.sb3_baseline                    # Stable-Baselines3 sanity check
-python -m clutch.eval.ladder                            # validation ladder → results/DQN.md
+python -m clutch.eval.ladder --names dqn cross_s1 cross_s2   # validation ladder → results/DQN.md
 python -m clutch.eval.compare2 run                      # DQN vs Phase 1 vs coaches (~10 min)
 python -m clutch.eval.compare2 sensitivity              # zone defense, how fast a shot can be found
 python -m clutch.eval.compare2 report                   # → results/EVALUATION_V2.md

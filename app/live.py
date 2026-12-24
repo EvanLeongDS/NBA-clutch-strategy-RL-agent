@@ -85,6 +85,10 @@ class Game:
         return self.state == "in" and in_clutch(self.period, self.clock, self.margin)
 
     @property
+    def overtime(self) -> bool:
+        return self.state == "in" and self.period >= 5
+
+    @property
     def close(self) -> bool:
         """Late and close enough to become a clutch game soon."""
         return self.state == "in" and self.period >= 4 and self.clock <= 300 and abs(self.margin) <= 10
@@ -118,6 +122,7 @@ class Moment:
     to_give: dict                 # fouls to give, 0 or 1
     timeouts: dict
     floor: dict = field(hash=False)            # five names per team, or None when unknown
+    n: int = 0                                  # its place among the moments of the game
 
     def margin(self, team: str) -> int:
         return self.score[team] - next(v for k, v in self.score.items() if k != team)
@@ -146,7 +151,8 @@ def timeouts_left(game: int, period_: int, last3: int, period: int, clock: float
 
 
 def moments(summary: dict) -> list[Moment]:
-    """Every state of the 4th quarter's and overtime's last 2:00, in order."""
+    """Every state of the 4th quarter's last 2:00 and of every overtime, in order. Only the last 2:00 of a
+    period can be a decision (decisions); the rest of an overtime keeps the score and the last play."""
     side = {t["homeAway"]: t["id"] for t in summary["header"]["competitions"][0]["competitors"]}
     teams = (side["home"], side["away"])
     other = {teams[0]: teams[1], teams[1]: teams[0]}
@@ -210,7 +216,7 @@ def moments(summary: dict) -> list[Moment]:
             ball, waiting = (other[team], "") if made else (None, "rebound")
             live_miss, timeout_by, keeps = not made, None, False
 
-        if period < 4 or clock > SECONDS:
+        if period < 4 or period == 4 and clock > SECONDS:
             continue
         score = {teams[0]: p["homeScore"], teams[1]: p["awayScore"]}
         out.append(Moment(
@@ -221,7 +227,18 @@ def moments(summary: dict) -> list[Moment]:
                               sum(n == period and c <= 180 for n, c in used[t]), period, clock)
              for t in teams},
             {t: tuple(sorted(names.get(i, "") for i in floor[t])) if len(floor[t]) == 5 else None
-             for t in teams}))
+             for t in teams}, len(out)))
+    return out
+
+
+def scoring(states: list[Moment], after: int, upto: int) -> list[tuple[Moment, str, int]]:
+    """The plays that scored after moment number `after` and up to `upto` (Moment.n): (the game right after
+    the play, the team that scored, points)."""
+    out = []
+    for before, m in zip(states, states[1:], strict=False):
+        if after < m.n <= upto and m.score != before.score:
+            team = max(m.score, key=lambda k: m.score[k] - before.score[k])
+            out.append((m, team, m.score[team] - before.score[team]))
     return out
 
 
@@ -240,7 +257,7 @@ class Advisor:
         self.net, (self.players, self.teams, self.info) = net, ratings
         by_name = {plain(n): i for i, n in self.teams.name.items()}
         self.team = {t: by_name.get(ALIASES.get(plain(n), plain(n))) for t, n in names.items()}
-        self.home, self.cache = home, {}
+        self.home, self.cache, self.q, self.tables = home, {}, {}, {}
         self.by_name = {}
         for pid, name in self.players.name.items():
             self.by_name.setdefault(plain(name), []).append(pid)
@@ -266,28 +283,53 @@ class Advisor:
             self.cache[team, floor] = z, five
         return self.cache[team, floor]
 
-    def table(self, m: Moment, team: str, t: int | None = None) -> pd.DataFrame:
-        """Every action `team` has at this moment, best first. t: the same moment with t seconds left."""
+    def _key(self, m: Moment, team: str, t: int | None) -> tuple:
+        """What the advice depends on: both fives and the situation, as `team` sees it."""
         opp = next(k for k in m.score if k != team)
-        (us, five), (them, their_five) = self.side(team, m.floor[team]), self.side(opp, m.floor[opp])
         s = engine.Situation(
             int(np.clip(np.floor(m.clock) if t is None else t, 1, SECONDS)), m.margin(team), m.ball == team,
             m.after_timeout and m.ball == team and t is None, m.to_give[team], m.to_give[opp],
             min(m.timeouts[team], 2), min(m.timeouts[opp], 2))
+        return team, opp, m.floor[team], m.floor[opp], s
+
+    def values(self, m: Moment, team: str, t: int | None = None) -> np.ndarray:
+        """Win probability of every action (engine.OFFENSE + engine.DEFENSE; NaN = not allowed)."""
+        key = self._key(m, team, t)
+        if key not in self.q:
+            if len(self.q) > 100_000:                    # one game needs a few thousand
+                self.q.clear()
+                self.tables.clear()
+            team, opp, mine, theirs, s = key
+            self.q[key] = self.net.values(s, self.side(team, mine)[0], self.side(opp, theirs)[0])
+        return self.q[key]
+
+    def names(self, m: Moment, team: str) -> tuple[str, str]:
+        """(our star, their worst free-throw shooter) for the labels."""
+        opp = next(k for k in m.score if k != team)
+        five, their_five = self.side(team, m.floor[team])[1], self.side(opp, m.floor[opp])[1]
         star = "the star" if five is None else five.name.iloc[engine.star_of(five)]
         worst = ("their weakest shooter" if their_five is None
                  else their_five.name.iloc[engine.worst_free_throws(their_five)])
-        return engine.action_table(self.net.values(s, us, them), star, worst, s)
+        return star, worst
+
+    def table(self, m: Moment, team: str, t: int | None = None) -> pd.DataFrame:
+        """Every action `team` has at this moment, best first. t: the same moment with t seconds left."""
+        key = self._key(m, team, t)
+        if key not in self.tables:
+            self.tables[key] = engine.action_table(self.values(m, team, t), *self.names(m, team))
+        return self.tables[key]
 
     def plan(self, m: Moment, team: str) -> pd.DataFrame:
         """The advice if nothing changes while the clock runs down: from, to (seconds left), label, win.
         It only switches when another action is better by more than the network's own error."""
-        rows, now = [], None
+        rows, now, star, worst = [], None, *self.names(m, team)
+        label = [engine.LABELS[a].format(star=star, worst=worst) for a in engine.OFFENSE + engine.DEFENSE]
         for t in range(int(np.clip(np.floor(m.clock), 1, SECONDS)), 0, -1):
-            q = self.table(m, team, t).set_index("action")
-            if now is None or now not in q.index or q.behind_best[now] > engine.NEAR_TIE:
-                now = q.index[0]
-                rows.append({"from": t, "to": t, "label": q.label[now], "win": q.win[now]})
+            q = self.values(m, team, t)
+            best = int(np.nanargmax(q))
+            if now is None or np.isnan(q[now]) or q[best] - q[now] > engine.NEAR_TIE:
+                now = best
+                rows.append({"from": t, "to": t, "label": label[now], "win": float(q[now])})
             rows[-1]["to"] = t
         return pd.DataFrame(rows)
 

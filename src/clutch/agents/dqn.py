@@ -1,7 +1,7 @@
 """Deep Q-learning on simulator v2: one network for every matchup.
 
     python -m clutch.agents.dqn key                      # exact answers for unseen matchups (~1 min)
-    python -m clutch.agents.dqn train                    # ~20 min on a laptop CPU
+    python -m clutch.agents.dqn train                    # ~1 hour on a laptop CPU (40M decisions)
     python -m clutch.agents.dqn sweep --steps 10e6       # settings, one change at a time (~15 min)
 
 Double DQN with a dueling head, prioritized replay and action masking, in plain PyTorch. The state holds
@@ -44,7 +44,7 @@ N_CLOCK = 3 + len(T_BUMPS) + 2    # the first inputs describe the clock, the nex
 
 @dataclass
 class Config:
-    steps: float = 20e6           # decisions played
+    steps: float = 40e6           # decisions played
     envs: int = 4096
     batch: int = 4096
     updates: int = 1              # gradient steps per round of `envs` decisions

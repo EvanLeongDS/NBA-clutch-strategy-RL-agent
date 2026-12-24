@@ -1,7 +1,6 @@
 """Who coached when, how decisions are credited, and the ranking (app/coaching.py)."""
 
 import json
-import pickle
 import sys
 from datetime import date
 from pathlib import Path
@@ -20,23 +19,41 @@ import coaching  # noqa: E402
 
 P = config.PROCESSED_DIR
 needs_games = pytest.mark.skipif(not (P / "possessions.parquet").exists(), reason="needs the parsed games")
-CACHE = P / "eval_inputs.pkl"
+SQL_LABELS = Path(__file__).parent / "data" / "sql_labels.csv"
 
 
 # ------------------------------------------------------------------------------- labels
-@pytest.mark.skipif(not CACHE.exists(), reason="needs the decisions labeled in Postgres")
+@needs_games
 def test_labels_equal_the_sql_ones():
-    ref = pickle.loads(CACHE.read_bytes())
-    d, e = labels.load()
-    for ours, theirs, key, cols in (
-            (d, ref["decisions"], ["game_id", "poss_num"],
-             ["def_action", "off_action", "first_attempt_value", "m", "t", "ftg_off", "ftg_def"]),
-            (e, ref["entries"], ["game_id"], ["m", "t", "ftg_off", "ftg_def", "offense_win"])):
-        a, b = (x.sort_values(key).reset_index(drop=True) for x in (ours, theirs))
-        assert len(a) == len(b) and (a.game_id == b.game_id).all()
-        for c in cols:
-            same = (a[c].to_numpy() == b[c].to_numpy()) | (a[c].isna() & b[c].isna()).to_numpy()
-            assert same.all(), c
+    """The labels once came from SQL in Postgres; their counts by season and choice were saved."""
+    d, _ = labels.load()
+    ours = d.groupby(["season", "def_action", "off_action"], dropna=False).size().rename("n").reset_index()
+    ref = pd.read_csv(SQL_LABELS, keep_default_na=False).replace("", None)
+    key = ["season", "def_action", "off_action"]
+    a, b = (x.fillna("-").sort_values(key).reset_index(drop=True) for x in (ours, ref))
+    assert a.to_dict("records") == b.to_dict("records")
+
+
+@needs_games
+def test_the_table_of_late_shots_by_leaders_recounts():
+    d = labels.load()[0]
+    d = d[d.t >= 4]
+    x = d.assign(kind=scoring.shot_kinds(d)).dropna(subset=["kind"])
+    e = pd.read_parquet(P / "events.parquet", columns=["game_id", "poss_num", "clock", "shot_made"],
+                        filters=[("etype", "=", "fg"), ("game_id", "in", list(x.game_id.unique()))])
+    e = e.drop_duplicates(["game_id", "poss_num", "clock"]).rename(columns={"clock": "first_attempt_clock"})
+    y = x.merge(e, how="left", on=["game_id", "poss_num", "first_attempt_clock"])
+    y = y.assign(fouled=y.shot_made.isna(), lead=np.where(y.m >= 3, "3+", "1-2"))
+    share = y.groupby("lead").kind.value_counts(normalize=True)
+    made = y[~y.fouled].groupby(["lead", "kind"]).shot_made.mean()
+    for lead, kinds in scoring.LATE_SHOTS.items():
+        for kind, (sh, _, mk) in kinds.items():
+            assert sh == pytest.approx(share[lead, kind], abs=0.02)
+            if kind != "jumper":                                         # 15 of them: pooled
+                assert mk == pytest.approx(made[lead, kind], abs=0.02)
+    layups = y[y.kind == "layup"]
+    assert scoring.LATE_SHOTS["1-2"]["layup"][1] == pytest.approx(layups.fouled.mean(), abs=0.02)
+    assert scoring.LATE_SHOTS["1-2"]["jumper"][2] == pytest.approx(made[:, "jumper"].mean(), abs=0.1)
 
 
 def possession(**kw) -> pd.DataFrame:
@@ -65,32 +82,40 @@ def solver():
 
 
 def up_one(shot_at: float, start: float = 13.0) -> pd.DataFrame:
-    return possession(start_clock=start, t=int(start), m=1, first_attempt_clock=shot_at, off_action="shoot2",
-                      def_action="defend", ftg_off=1, ftg_def=0, game_id="0042500404", season="2025-26",
-                      season_type="Playoffs", offense_team_id=1, defense_team_id=2)
+    return possession(start_clock=start, t=int(start), m=1, margin_start=1, first_attempt_clock=shot_at,
+                      off_action="shoot2", def_action="defend", ftg_off=1, ftg_def=0, game_id="0042500404",
+                      season="2025-26", season_type="Playoffs", offense_team_id=1, defense_team_id=2)
 
 
 def test_a_needless_shot_costs_less_the_later_it_comes(solver):
     # ahead by 1 with the shot clock off, like the end of Game 4 of the 2026 Finals
     offense = [scoring.score(up_one(u), solver).query("ball").iloc[0] for u in (11.1, 6.0, 0.4)]
     assert offense[0].regret > offense[1].regret > offense[2].regret == 0
-    assert all(x.best == "run_out" for x in offense) and len({x.average for x in offense}) == 1
-    # against keeping the ball and probably being fouled, not against a certain win
-    keep, shot = solver.V[11, 16, 0, 1, 0], solver.R[11, 0, 0, 16, 0, 1, 0]
-    assert np.isclose(offense[0].regret, keep - shot) and keep < 0.97
+    assert offense[0].best == offense[1].best == "run_out" and len({x.average for x in offense}) == 1
+    # against keeping the ball and probably being fouled, not against a certain win; a layup, unless known
+    keep = solver.V[11, 16, 0, 1, 0]
+    assert keep < 0.97
+    assert np.isclose(offense[0].regret, keep - scoring.leader_shot(solver, 11, "layup", 1, 1, 0))
+    dunk = scoring.score(up_one(11.1).assign(shot_kind="dunk"), solver).query("ball").iloc[0]
+    assert 0 <= dunk.regret < offense[0].regret
 
 
-def test_the_usual_cost_is_the_average_over_the_usual_pace(solver):
-    w, usual = solver.p.dur_norm[2][1], scoring.usual_shot_cost(up_one(11.1), solver)[0, 0]
-    by_hand = sum(p * scoring.early_shot_cost(solver, max(13 - k, 0), 0, 0, 1, 1, 0) for k, p in enumerate(w))
-    assert np.isclose(usual, by_hand)
+def test_the_usual_cost_is_at_most_the_cost_of_the_earliest_shot(solver):
+    usual = scoring.usual_shot_cost(solver, 13, 1, 1, 0)
+    mix = lambda u: sum(sh * scoring.early_shot_cost(solver, u, k, 1, 1, 0)                      # noqa: E731
+                        for k, (sh, _, _) in scoring.LATE_SHOTS["1-2"].items())
+    assert 0 < usual < max(mix(u) for u in range(13))
+    assert scoring.score(up_one(11.1), solver).query("ball").iloc[0].average == pytest.approx(usual)
 
 
 def test_a_team_that_is_behind_has_to_foul_once_the_shot_clock_is_off(solver):
     late = lambda **kw: scoring.score(up_one(1.0, start=20.0).assign(**kw), solver).query("not ball")   # noqa: E731
-    fouled, waited = late(def_action="foul_trailing").iloc[0], late(end_clock=8.0).iloc[0]
-    assert (fouled.best, fouled.regret) == ("foul", 0) and waited.best == "foul" and waited.regret > 0.1
-    assert late(end_clock=17.0).empty                        # over before they could foul: no telling
+    fouled = late(def_action="foul_trailing").iloc[0]
+    waited = late(end_clock=8.0, off_action="run_out_clock").iloc[0]          # let the clock run 12 s
+    assert (fouled.best, fouled.regret) == ("foul", 0)
+    assert (waited.choice, waited.best) == ("defend", "foul") and waited.regret > 0.1
+    # a shot or a steal before the foul came still counts as going after the ball
+    assert late(end_clock=17.0).iloc[0].choice == "foul"
     early = scoring.score(up_one(1.0, start=40.0).assign(end_clock=30.0), solver).query("not ball").iloc[0]
     assert (early.choice, early.best, early.regret) == ("defend", "defend", 0)
 

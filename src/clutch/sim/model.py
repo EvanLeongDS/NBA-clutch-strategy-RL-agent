@@ -20,7 +20,10 @@ turnover or a layup, at the rates measured on every possession where a trailing 
 shot clock off (t <= 23) "defend" then means staying home: the leader dribbles out the clock, apart from
 the odd turnover.
 
-Otherwise, when the defense defends without a foul to give, it may still commit a
+Against a team that is tied or behind, a deliberate foul has to come before the shot: the seconds to the
+foul race the seconds to the shot that team would usually take (foul_race).
+
+When the defense defends without a foul to give, it may still commit a
 non-shooting foul before any shot (reaching, a late foul by a trailing team).
 That happens at an empirical rate p_inc(t, margin), for coaches and the agent
 alike, and sends the offense to the line.
@@ -55,7 +58,7 @@ TEMPOS = ("normal", "late", "chase", "putback", *(f"rush{i + 1}" for i in range(
 SIDE_IDX = np.sign(MARGINS) + 1   # 0 trailing, 1 tied, 2 leading (offense's margin)
 
 # pace and chase cells (upper edges), as fitted in params.py
-PACE_T, PACE_M = np.array([3, 7, 13, 23, 34, 49, 69]), np.array([-7, -4, -1, 0, 3])
+PACE_T, PACE_M = np.array([1, 2, 3, 7, 13, 23, 34, 49, 69]), np.array([-7, -4, -1, 0, 3])
 FOUL_T, CHASE_T = np.array([4, 9, 23]), np.array([4, 9])
 _CELL = np.searchsorted(PACE_M, MARGINS)
 HOLD_T = 34
@@ -131,6 +134,45 @@ def chase_weights(hazard: np.ndarray, t: int) -> tuple[np.ndarray, float]:
     return h * np.r_[1.0, alive[:-1]], float(alive[-1])
 
 
+def shot_seconds(norm: np.ndarray, hold_on: np.ndarray, hold_off_u: np.ndarray, t: int) -> np.ndarray:
+    """[shoot2 / shoot3 / hold2 / hold3, margin cell, d] P(the shot comes in second d) with t seconds left.
+    norm: [2 or 3, margin cell, d]."""
+    out = np.zeros((4, *norm.shape[1:]))
+    out[:2] = norm
+    if t < CHASE_OFF:
+        u = np.arange(min(len(hold_off_u), t))
+        pu = hold_off_u[u]
+        out[2:, :, t - u] = pu / pu.sum() if pu.sum() > 0 else np.eye(len(u))[-1]
+    else:
+        out[2:] = hold_on[0] if t > HOLD_T else np.where((np.arange(norm.shape[1]) > 3)[:, None], hold_on[2],
+                                                         hold_on[1])
+    return _by_buzzer(out, t)
+
+
+def _by_buzzer(pmf: np.ndarray, t: int) -> np.ndarray:
+    """What would take longer than t seconds happens in the last one."""
+    if t >= pmf.shape[-1] - 1:
+        return pmf
+    out = pmf.copy()
+    out[..., t] += out[..., t + 1:].sum(-1)
+    out[..., t + 1:] = 0.0
+    return out
+
+
+def not_yet(pmf: np.ndarray, never: float = 0.0) -> np.ndarray:
+    """[..., d] P(it has not happened before second d; that very second counts half)."""
+    x = (1 - never) * pmf
+    return x[..., ::-1].cumsum(-1)[..., ::-1] - x / 2 + never
+
+
+def foul_race(foul: np.ndarray, shots: np.ndarray, noshot: float, t: int) -> tuple[np.ndarray, np.ndarray]:
+    """A deliberate foul against the shot, each in its own second (a tie is a coin flip). foul: [d]; shots:
+    [..., d]. Returns P(foul in second d, before the shot) and P(shot in second d, before the foul)."""
+    n = shots.shape[-1]
+    f = _by_buzzer(np.r_[foul, np.zeros(max(n - len(foul), 0))], t)[:n]
+    return f * not_yet(shots, noshot), (1 - noshot) * shots * not_yet(f)
+
+
 @dataclass
 class Params:
     fg: dict             # {v: {tempo: {bucket: make rate of an unfouled shot}}}
@@ -144,7 +186,7 @@ class Params:
     dur_hold_on: np.ndarray  # [35+ s left, 24-34 s tied or behind, 24-34 s ahead; d]
     hold_off_u: np.ndarray
     dur_to: np.ndarray      # [shot clock off, d]
-    dur_foul: np.ndarray    # [time cell, d] seconds to an intentional foul (chases have their own clock)
+    dur_foul: np.ndarray    # [time cell, d] seconds to a deliberate foul if no shot comes first (not a chase)
     chase: np.ndarray       # [time cell, up 1-3 / 4+, (foul, turnover, shot), d] chance per second
     stay_to: float          # chance per second that a leader nobody chases loses the ball
     policy_off: np.ndarray  # [t, m_off index, action]
@@ -319,8 +361,14 @@ class Solver:
                 held = np.tensordot(p.dur_hold_on, self.R[idx, 1, vi], axes=(1, 0))
                 held = held[0] if t > HOLD_T else np.where(_M_OFF > 0, held[2], held[1])
             q[2 + vi] = p_to * to_val + (1 - p_to) * ((1 - ns) * held + ns * self.V[0])
-        pmf = p.dur_foul[np.searchsorted(FOUL_T, t)]
-        q_foul = np.tensordot(pmf, self.RF[np.maximum(t - np.arange(len(pmf)), 0)], axes=(0, 0))
+        shots = shot_seconds(p.dur_norm[:, np.searchsorted(PACE_T, t)], p.dur_hold_on, p.hold_off_u, t)
+        first, late_foul = foul_race(p.dur_foul[np.searchsorted(FOUL_T, t)], shots, ns, t)
+        after = np.stack([self.R[idx, norm if a < 2 else late, a % 2] for a in range(4)])
+        raced = np.tensordot(first, self.RF[idx], axes=(2, 0))
+        raced = raced + np.einsum("acd,ad...->ac...", late_foul, after)
+        raced = np.take_along_axis(raced, cell[None, None], axis=1)[:, 0]          # [the shot they want, ...]
+        mix = np.stack([by_offense_margin(x) for x in p.policy_off[t][:, :4].T])
+        q_foul = (mix * raced).sum(0) / np.maximum(mix.sum(0), 1e-12)
         # incidental foul before any shot, only when the defense has no foul to give
         i_idx = np.maximum(t - np.arange(len(p.dur_inc)), 0)
         inc_val = np.tensordot(p.dur_inc, self.RF[i_idx], axes=(0, 0))

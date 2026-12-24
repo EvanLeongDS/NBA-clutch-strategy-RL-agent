@@ -14,6 +14,7 @@ from clutch.sim.model import _CELL, CHASE_OFF, CHASE_T, FOUL_T, HOLD_T, PACE_T, 
 from clutch.sim.model2 import (
     B5_24,
     CHASE,
+    COACH_ACTIONS,
     DEF2,
     DMAX,
     FORCED,
@@ -93,6 +94,7 @@ class VecGame:
         self.c_foul, self.c_inc, self.c_to = c(params.dur_foul), c(params.dur_inc), c(params.dur_to)
         self.c_hold, self.c_pb, self.c_dur = c(params.dur_hold_on), c(params.dur_putback), c(params.dur)
         self.c_policy = c(params.policy_off)
+        self.c_shot = c(params.policy_off[..., :4] + 1e-12)        # the shot a team that is not ahead wants
         self.c_reb, self.c_reset = c(params.dur_reb), c(params.dur_reset)
         self.c_reset_event = np.cumsum(params.reset, -1)
 
@@ -224,9 +226,7 @@ class VecGame:
     def _go_after(self, s: States, i) -> None:
         """The defense fouls on purpose. Against a leader that is a chase: a foul, a steal or a layup."""
         lead = self._off_margin(s, i) > 0
-        a = i[~lead]
-        s.t[a] = np.maximum(s.t[a] - self._draw_rows(self.c_foul[np.searchsorted(FOUL_T, s.t[a])]), 0)
-        self._foul(s, a, np.zeros(len(a), bool))
+        self._foul_first(s, i[~lead])
         i = i[lead]
         t = s.t[i]
         h = self.p.chase[np.searchsorted(CHASE_T, t), (self._off_margin(s, i) >= 4).astype(int)]
@@ -235,6 +235,21 @@ class VecGame:
         self._foul(s, i[event == 0], np.zeros((event == 0).sum(), bool))
         self._flip(s, i[event == 1])
         self._layup(s, i[event == 2])
+
+    def _foul_first(self, s: States, i) -> None:
+        """A deliberate foul against a team that is tied or behind has to come before its shot."""
+        if not len(i):
+            return
+        t, k = s.t[i], s.k[i]
+        foul = np.minimum(self._draw_rows(self.c_foul[np.searchsorted(FOUL_T, t)]), t)
+        act = COACH_ACTIONS[self._draw_rows(self.c_shot[t, self._off_margin(s, i) + M])]
+        d, j = self._shot_plan(s, i, act)
+        u = self.rng.random((len(i), 2))
+        shoots = (u[:, 0] >= self.p.noshot[k, t]) & ((d < foul) | (d == foul) & (u[:, 1] < 0.5))
+        s.t[i] = t - np.where(shoots, d, foul)
+        a = i[~shoots]
+        self._foul(s, a, np.zeros(len(a), bool))
+        self._resolve(s, i[shoots], j[shoots], shot_phase(t, d, k)[shoots], k[shoots])
 
     def _race(self, h: np.ndarray, t: np.ndarray, always: bool):
         """h [n, event, d] chances per second: when the first event comes and which (3 = none by the buzzer).
@@ -260,7 +275,7 @@ class VecGame:
         n = len(s)
         off = s.p == 0
         a = self._draw_rows(self.c_policy[s.t, s.m + M])
-        act = np.array([OFF2.index(x) for x in ("shoot2", "shoot3", "hold2", "hold3", "run_out")])[a]
+        act = COACH_ACTIONS[a]
         call = (s.k == 0) & (self.rng.random(n) < self.p.p_timeout[s.t, np.sign(s.m) + 1, s.ts])
         act = np.where(call, TIMEOUT, act)
         foul = self.rng.random(n) < self.p.policy_def[s.t, M - s.m, s.fs]
@@ -301,8 +316,7 @@ class VecGame:
         # the opponent's choice follows the coach policy
         act = np.where(s.p == 1, 0, action)
         i = np.flatnonzero(live & (s.p == 1))
-        names = np.array([1, 2, 9, 10, RUN_OUT])        # shoot2, shoot3, hold2, hold3, run_out
-        act[i] = names[self._draw_rows(self.c_policy[s.t[i], m_off[i] + M])]
+        act[i] = COACH_ACTIONS[self._draw_rows(self.c_policy[s.t[i], m_off[i] + M])]
         own_clock = (s.p == 1) | coach_clock
         i = pop(act == RUN_OUT)                         # a leader may still lose the ball
         d = rng.geometric(prm.stay_to, len(i))
@@ -334,8 +348,16 @@ class VecGame:
         none = ~turn & (rng.random(len(i)) < prm.noshot[k, t])
         s.t[i[none]] = 0
         go = ~turn & ~none
-        i, act, t, p, mu, k, off, m_off = (x[go] for x in (i, act, t, p, mu, k, off, m_off))
-        cell = _CELL[m_off + M]
+        i, act, t, k = (x[go] for x in (i, act, t, k))
+        d, j = self._shot_plan(s, i, act)
+        s.t[i] = t - d
+        self._resolve(s, i, j, shot_phase(t, d, k), k)
+
+    def _shot_plan(self, s: States, i, act) -> tuple[np.ndarray, np.ndarray]:
+        """When (seconds from now) and what the coaches' own possessions shoot."""
+        prm = self.p
+        t, p, mu, k = s.t[i], s.p[i], s.mu[i], s.k[i]
+        off, cell = t < CHASE_OFF, _CELL[self._off_margin(s, i) + M]
         hold = act >= len(HUNTS)
         three = np.isin(act, (2, 10, 12)).astype(int)
         d = self._draw_rows(self.c_dur[three, k, np.searchsorted(PACE_T, t), cell])
@@ -347,9 +369,7 @@ class VecGame:
         d = np.minimum(d, t)
         w = np.where(hold[:, None], self.late[p, mu, cell], self.share[p, mu, cell]) * MASKS[
             np.where(hold, act, 1 + three)]
-        j = self._draw_rows(w.cumsum(1))
-        s.t[i] = t - d
-        self._resolve(s, i, j, shot_phase(t, d, k), k)
+        return d, self._draw_rows(w.cumsum(1))
 
     def _hunt(self, s: States, i, act) -> None:
         """The agent's hunts: looks arrive second by second."""
@@ -391,6 +411,11 @@ class VecGame:
         """Wait up to WAIT seconds for the worst free-throw shooter to touch it; the offense may shoot."""
         if not len(i):
             return
+        lead = s.m[i] < 0
+        self._wait_for_him(s, i[~lead])
+        i = i[lead]
+        if not len(i):
+            return
         prm = self.p
         t, mu, k, lead = s.t[i], s.mu[i], s.k[i], s.m[i] < 0
         h = prm.chase[np.searchsorted(CHASE_T, t), (s.m[i] <= -4).astype(int)][:, :, : WAIT + 1].copy()
@@ -412,6 +437,24 @@ class VecGame:
         w = self.share[1, mu, 2] * ((np.arange(8) >= 4) == three[:, None])
         j = self._draw_rows(w.cumsum(1))
         self._resolve(s, i[go], j[go], shot_phase(t, np.minimum(d, t), k)[go], k[go])
+
+    def _wait_for_him(self, s: States, i) -> None:
+        """Against a team that is tied or behind, the wait is a foul like any other: it has to come before
+        the shot. The foul comes when he touches it, or after WAIT seconds on whoever has it, and by the
+        buzzer at the latest."""
+        if not len(i):
+            return
+        t, k = s.t[i], s.k[i]
+        touch = self.rng.geometric(self.catch_worst[1, s.mu[i]])          # second he touches it
+        him = (touch <= WAIT) & (touch <= t)
+        foul = np.minimum(np.minimum(touch, WAIT), t)
+        act = COACH_ACTIONS[self._draw_rows(self.c_shot[t, self._off_margin(s, i) + M])]
+        d, j = self._shot_plan(s, i, act)
+        u = self.rng.random((len(i), 2))
+        shoots = (u[:, 0] >= self.p.noshot[k, t]) & ((d < foul) | (d == foul) & (u[:, 1] < 0.5))
+        s.t[i] = t - np.where(shoots, d, foul)
+        self._foul(s, i[~shoots], him[~shoots])
+        self._resolve(s, i[shoots], j[shoots], shot_phase(t, d, k)[shoots], k[shoots])
 
     # -- starting states --------------------------------------------------------------------------
     def random_states(self, n: int) -> States:

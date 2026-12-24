@@ -1,12 +1,12 @@
 # Results
 
-> **Correction (December 2026).** The model is wrong about one situation: a team that is behind with the shot clock off (under 24 seconds) has to foul, but the model prefers defending, because the teams that "defended" in the data mostly got a steal or an early shot before they could foul. Fouls scored as mistakes there make up 11% of the wins lost. Without them, the gain per close game would be about 3.9 points instead of 4.3. The simulators and the network have not been refit yet.
+> **Corrected in December 2026.** Earlier versions of this page said the optimal policy was worth about 1.2 wins per team per season. An audit found the simulators wrong in several late-game situations: a team that is behind with the shot clock off could "defend" and still do well (the teams that did so in the data mostly got a steal or an early shot before they could foul), and a foul on a team that is not ahead was assumed to always beat that team's shot. Shot timing, shot quality by score, rushed shots, second chances and rebound time were refined too, and the validation now checks every possession and every choice. Both simulators were refit and every agent retrained. All numbers below are from the corrected model.
 
 What should a team do in the last two minutes of a close NBA game, and how far are real coaches from it? This page summarizes the answer from ten seasons of play-by-play (2016-17 to 2025-26). The detailed reports are linked from each section.
 
 ## In one paragraph
 
-A possession-level simulator of the last 2:00 (margin within 6) was fit to 12,597 games and passed a calibration gate on a held-out season. Solved exactly, its optimal policy wins 54.3% of games that are close at 2:00 against an opponent who plays like real coaches, about **1.2 extra wins per team per 82 games** (95% CI 1.17 to 1.31). Scoring every real clutch decision against it gives a consistent 1.1 wins. The largest leaks are not fouling when up 3 in the last 12 seconds, shooting 3s when down 1 late, and holding for the last shot when tied. All of this is measured inside the simulator, so it is an upper bound.
+A possession-level simulator of the last 2:00 (margin within 6) was fit to 12,597 games and passed a calibration gate on a held-out season. Solved exactly, its optimal policy wins 52.3% of games that are close at 2:00 against an opponent who plays like real coaches, about **0.7 extra wins per team per 82 games** (95% CI 0.63 to 0.78). Scoring every real clutch decision against it gives the same 0.67 wins. The largest leaks are shooting 3s when down 1 late, not fouling when up 3 in the last 10 seconds, and holding for the last shot when tied. All of this is measured inside the simulator, so it is an upper bound.
 
 Phase 2 put the ten real players into a more detailed simulator. There the Phase 1 policy is worth 0.8 wins and the best policy 1.3, but almost none of the difference comes from knowing who is on the floor (section 6). Sections 1 to 5 are Phase 1.
 
@@ -17,21 +17,24 @@ The first possession inside 2:00 of every held-out 2025-26 game was replayed wit
 | 432 held-out games | |
 |---|---|
 | Actual win rate, team with the ball | 50.2% |
-| Simulator | 48.8% (−1.5 pp; gate: within 2) |
-| Brier score: simulator / historical lookup | 0.1568 / 0.1572 |
+| Simulator | 48.6% (−1.6 pp; gate: within 2) |
+| Brier score: simulator / historical lookup | 0.1570 / 0.1572 |
 | Margin rows inside the 95% interval | 12 of 13 |
+| Every possession of the last 2:00 (4,819): mean gap / log loss against a lookup | −0.1 pp / 0.341 vs 0.345 |
+| Situations (score × clock) inside the 95% interval | 29 of 30 |
+| Choices whose value is inside the real win rate's 95% interval (all seasons) | 46 of 53 |
 
 ![calibration](figures/validation_calibration.png)
 
 ## 2. The optimal policy
 
-Backward induction gives the win probability of every action in every state ([POLICY.md](POLICY.md)). Adding the held-out season to the fit changes none of the 5,253 clear decisions.
+Backward induction gives the win probability of every action in every state ([POLICY.md](POLICY.md)). Adding the held-out season to the fit changes none of the 4,012 clear decisions.
 
 ![optimal policy](figures/optimal_policy.png)
 
 ## 3. Q-learning recovers it
 
-A tabular Q-learning agent that only sees simulated games, never the model's equations, matches the exact policy on 90.4% of clear decisions after 10 million episodes, and its choices give up 0.14 pp of win probability per decision on average ([QLEARNING.md](QLEARNING.md)). Most of the remaining errors are close calls in close games. The exact solver takes under a second, so it is the reference policy for Phase 1.
+A tabular Q-learning agent that only sees simulated games, never the model's equations, matches the exact policy on 91.2% of clear decisions after 30 million episodes, and its choices give up 0.11 pp of win probability per decision on average ([QLEARNING.md](QLEARNING.md)). Most of the remaining errors are close calls in close games. The exact solver takes under a second, so it is the reference policy for Phase 1.
 
 ![Q-learning convergence](figures/qlearning_convergence.png)
 
@@ -41,37 +44,37 @@ One team switches policy at the first close state inside 2:00; its opponent keep
 
 | Policy | Win % in games close at 2:00 | Wins per team per 82 games, vs real coaches |
 |---|---|---|
-| Optimal | 54.3% | +1.23 (1.17 to 1.31) |
+| Optimal | 52.3% | +0.67 (0.63 to 0.78) |
 | Real coaches | 50.0% | reference |
-| Always shoot 2 right away | 51.5% | +0.44 (0.32 to 0.55) |
-| Never foul | 50.3% | +0.08 (0.06 to 0.09) |
-| Always shoot 3 right away | 46.3% | −1.06 (−1.26 to −0.81) |
-| Always foul when trailing | 45.7% | −1.24 (−1.32 to −1.16) |
-| Random | 37.6% | −3.55 (−3.77 to −3.40) |
+| Always shoot 2 right away | 51.0% | +0.28 (0.16 to 0.41) |
+| Never foul | 48.9% | −0.31 (−0.34 to −0.27) |
+| Always shoot 3 right away | 47.8% | −0.62 (−0.79 to −0.42) |
+| Always foul when trailing | 47.7% | −0.67 (−0.76 to −0.55) |
+| Random | 39.2% | −3.11 (−3.32 to −2.96) |
 
 ![policy comparison](figures/policy_comparison.png)
 
-The gain is largest for games tied at 2:00 (6.4 pp of win probability) and falls to about 2 pp at a 6-point margin either way.
+The gain is largest for games within a point at 2:00 (3.4 to 3.7 pp of win probability) and falls to about 1 pp at a 6-point margin either way.
 
 ### Where the wins go
 
-Real decisions cost 1.11 wins per team per season (1.06 to 1.18): 0.73 with the ball, 0.37 on defense. On clear decisions coaches differ from the optimal policy 47% of the time with the ball and 10% on defense.
+Real decisions cost 0.67 wins per team per season (0.62 to 0.79): 0.57 with the ball, 0.10 on defense. On clear decisions coaches differ from the optimal policy 50% of the time with the ball and 3% on defense.
 
 ![where wins are lost](figures/regret_map.png)
 
 | Classic decision | Coaches | Optimal | Wins lost per team per 82 |
 |---|---|---|---|
-| Up 3, defending, 10 s or less: foul? | foul 24% | foul in 100% of these states | 0.116 (0.102 to 0.131) |
-| Down 1, ball, 24 s or less: go for 3? | 3 on 29% | 3 in 0% | 0.109 (0.091 to 0.127) |
-| Tied, ball, 25-40 s: hold for the last shot? | hold 49% | hold in 0% | 0.044 (0.036 to 0.055) |
-| Down 2, ball, 12 s or less: go for 3? | 3 on 56% | 3 in 0% (a near-tie) | 0.010 (0.005 to 0.024) |
-| Down 3, ball, 20-30 s: 3 now? | 3 on 57% | 3 in 99% | 0.004 (0.002 to 0.007) |
+| Down 1, ball, 24 s or less: go for 3? | 3 on 29% | 3 in 0% | 0.085 (0.063 to 0.109) |
+| Up 3, defending, 10 s or less: foul? | foul 24% | foul in 94% of these states | 0.050 (0.040 to 0.065) |
+| Tied, ball, 25-40 s: hold for the last shot? | hold 49% | hold in 0% | 0.028 (0.019 to 0.051) |
+| Down 3, ball, 20-30 s: 3 now? | 3 on 57% | 3 in 100% | 0.008 (0.004 to 0.011) |
+| Down 2, ball, 12 s or less: go for 3? | 3 on 56% | 3 in 79% (a near-tie) | 0.006 (0.005 to 0.025) |
 
-Down 2 at the end, the 2 and the 3 are about half a percentage point apart, so the long-running "go for the tie or the win" debate barely matters in this model. Up 3 late, it matters a lot.
+Down 2 at the end, the 2 and the 3 are within about half a percentage point, so the long-running "go for the tie or the win" debate barely matters in this model. Up 3 late it matters more: fouling is best in every state with 9 seconds or less, by up to 5 points, even though the foul beats the shot only 70 to 90% of the time.
 
 ## 5. Warriors case study
 
-With 2023-24 to 2025-26 rates (all minutes, shrunk toward the league), the Warriors were close to average except on the offensive glass (31.3% against 29.9%). Their optimal policy differs from the league's in under 1% of the states they faced, and it does not lean toward 3s: 34% of their clutch shot decisions, against 33% with league rates. In those same states the Warriors actually shot 3s 47% of the time, more than the rest of the league (42%). Their decisions cost 1.19 wins per 82 games (0.90 to 1.59), against 1.06 for the league; the intervals overlap.
+With 2023-24 to 2025-26 rates (all minutes, shrunk toward the league), the Warriors were close to average except on the offensive glass (31.3% against 29.9%). Their optimal policy differs from the league's in 1.6% of the states they faced, and it leans only slightly toward 3s: 33% of their clutch shot decisions, against 30% with league rates. In those same states the Warriors actually shot 3s 48% of the time, more than the rest of the league (43%). Their decisions cost 0.78 wins per 82 games (0.60 to 1.10), against 0.64 for the league; the intervals overlap.
 
 ![Warriors policy shift](figures/gsw_policy_shift.png)
 
@@ -94,7 +97,7 @@ Phase 2 adds the ten real players, shot locations, timeouts and a choice of whom
 
 ![foul up 3](figures/foul_up3_by_shooter.png)
 
-**The DQN passes three of four checks.** It matches the exact solution with average players, fouls the weakest free-throw shooter, and is less accurate on the unusual lineups it flags. It does not react enough to who takes a 3 when down 3.
+**The DQN passes two of four checks fully and two in part.** It matches the exact solution with average players, and is less accurate on the unusual lineups it flags. When it fouls up 3 it always fouls the weakest free-throw shooter, but with 14 to 20 seconds left it sometimes defends where a foul is better by about 0.2 points. Down 3, it values the 3 more when the shooter is better, but too little (0.01 to 0.45 points, against 0.74 for the exact answer).
 
 **Against a zone, shoot the 3 when down 2.** This is a scenario, since public data does not label zone defense: the best shot changes from a 2 to a 3 once the defense gives up roughly 10 to 20% more looks from three.
 

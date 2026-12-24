@@ -1,5 +1,6 @@
 """Live page: the best choice for both teams in a clutch game being played right now, updated every few
-seconds. A finished game can be replayed play by play through the same code.
+seconds. Today's scoreboard waits for one and switches to it by itself. A finished game can be replayed play
+by play through the same code.
 """
 
 from __future__ import annotations
@@ -15,11 +16,13 @@ import pandas as pd
 import requests
 import streamlit as st
 
-REFRESH = 3                    # seconds between updates while a clutch game is on
-QUIET = 15                     # and while there is none
+REFRESH = 3                    # seconds between requests to ESPN while a clutch game is on
+QUIET = 15                     # and while there is none (or none at all is being played, on the scoreboard)
+REDRAW = 1                     # seconds between redraws of the numbers, from the last answer
 PLAY_SPEED = 2                 # seconds per play in a replay
 BOTH = "Both teams"
-TOO_LATE = 6                   # seconds: below this the network is too optimistic (see show)
+LIVE, BOARD, REPLAY = "Live now", "Today's scoreboard", "Replay a finished game"
+TOO_LATE = 6                   # seconds: below this the network is above what real teams managed (see show)
 FEED_ERRORS = (requests.RequestException, ValueError, KeyError, TypeError)
 
 
@@ -52,9 +55,24 @@ def matchup(g: live.Game) -> str:
     return f"{nick(g.names[g.away])} at {nick(g.names[g.home])}"
 
 
+@st.cache_resource(max_entries=20, show_spinner=False)
+def _advisor(names: tuple, home: str | None) -> live.Advisor:
+    return live.Advisor(blocks.network(), blocks.ratings(), dict(names), home)
+
+
 def advisor(g: live.Game, summary: dict) -> live.Advisor:
+    """One per game, kept between redraws: it remembers the advice it has worked out."""
     neutral = summary["header"]["competitions"][0].get("neutralSite", False)
-    return live.Advisor(blocks.network(), blocks.ratings(), g.names, None if neutral else g.home)
+    return _advisor(tuple(sorted(g.names.items())), None if neutral else g.home)
+
+
+def parsed(summary: dict) -> tuple[list[live.Moment], list[live.Moment]]:
+    """(every state, the decisions) of a play log, worked out once per answer from ESPN."""
+    hit = st.session_state.get("live_parsed")
+    if hit is None or hit[0] is not summary:
+        states = live.moments(summary)
+        hit = st.session_state["live_parsed"] = (summary, states, live.decisions(states))
+    return hit[1], list(hit[2])
 
 
 # ------------------------------------------------------------------------------- one moment
@@ -73,8 +91,6 @@ def card(ad: live.Advisor, m: live.Moment, before: live.Moment | None, team: str
     elif len(close) > 1:
         st.caption(f"Close call: {' and '.join(close) if len(close) == 2 else ', '.join(close)} are within "
                    "half a point of each other.")
-    if m.ball != team and m.margin(team) < 0 and m.clock < 24:
-        st.caption(blocks.MUST_FOUL)
     top = q.head(5)
     st.table(pd.DataFrame({
         "option": top.label, "win": [f"{100 * w:.1f}%" for w in top.win],
@@ -93,6 +109,27 @@ def situation(m: live.Moment, g: live.Game) -> str:
     return f"{live.period_text(m.period)}, {live.clock_text(m.clock)} left. {score}"
 
 
+def points(plays: list, g: live.Game) -> str:
+    total = {}
+    for _, team, n in plays:
+        total[team] = total.get(team, 0) + n
+    return ", ".join(f"{nick(g.names[t])} +{n}" for t, n in total.items())
+
+
+def last_play(states: list[live.Moment], last: live.Moment, g: live.Game) -> str:
+    """The last play, with the points it scored, or else the last play that scored."""
+    plays = live.scoring(states, -1, last.n)
+    if plays and plays[-1][0].n == last.n:
+        return f"Last play: {last.text} ({points(plays[-1:], g)})."
+    out = f"Last play: {last.text}. No points."
+    if plays:
+        m = plays[-1][0]
+        when = live.clock_text(m.clock)
+        when += "" if m.period == last.period else f" in {live.period_text(m.period)}"
+        out += f" Last score: {m.text} ({points(plays[-1:], g)}, {when} left)."
+    return out
+
+
 def details(m: live.Moment, g: live.Game) -> str:
     part = [f"{nick(g.names[t])}: {m.timeouts[t]} timeout{'' if m.timeouts[t] == 1 else 's'}, "
             f"{'a' if m.to_give[t] else 'no'} foul to give" for t in (g.away, g.home)]
@@ -100,59 +137,80 @@ def details(m: live.Moment, g: live.Game) -> str:
 
 
 def timeline(ad: live.Advisor, ms: list[live.Moment], team: str, name: str) -> None:
-    """Win probability of one team through the current period."""
+    """Win probability of one team through the clutch: the period being played in blue, earlier ones (the 4th
+    quarter of a game in overtime) in gray."""
     now = ms[-1]
     d = pd.DataFrame([{"left": m.clock, "win": ad.win(m, team), "play": m.text,
+                       "period": live.period_text(m.period), "now": m.period == now.period,
                        "time": live.clock_text(m.clock), "best": ad.table(m, team).label.iloc[0],
-                       "score": f"{m.score[team]}–{m.score[team] - m.margin(team)}"}
-                      for m in ms if m.period == now.period])
-    st.subheader(f"{name}: win probability, {live.period_text(now.period)}", anchor=False)
+                       "score": f"{m.score[team]}–{m.score[team] - m.margin(team)}"} for m in ms])
+    title = f"{name}: win probability, {live.period_text(now.period)}"
+    if not d.now.all():
+        title += " (" + " and ".join(d[~d.now].period.unique()) + " in gray)"
+    st.subheader(title, anchor=False)
     x = alt.X("left:Q", title="seconds left", scale=alt.Scale(domain=[live.SECONDS, 0], nice=False),
               axis=alt.Axis(gridColor=blocks.GRID, domain=False, values=list(range(120, -1, -20))))
     y = alt.Y("win:Q", title=None, scale=alt.Scale(domain=[0, 1]),
               axis=alt.Axis(format="%", gridColor=blocks.GRID, domain=False, tickCount=5))
-    tip = [alt.Tooltip("time:N", title="Clock"), alt.Tooltip("score:N", title="Score"),
-           alt.Tooltip("play:N", title="Play"), alt.Tooltip("best:N", title="Best choice"),
+    tip = [alt.Tooltip("period:N", title="Period"), alt.Tooltip("time:N", title="Clock"),
+           alt.Tooltip("score:N", title="Score"), alt.Tooltip("play:N", title="Play"),
+           alt.Tooltip("best:N", title="Best choice"),
            alt.Tooltip("win:Q", title="Win probability", format=".1%")]
     half = alt.Chart(pd.DataFrame({"y": [0.5]})).mark_rule(color=blocks.GRAY, strokeDash=[4, 4]).encode(
         y="y:Q")
-    line = alt.Chart(d).mark_line(color=blocks.BLUE, strokeWidth=2, interpolate="step-after").encode(
-        x=x, y=y, order=alt.Order("left:Q", sort="descending"))
-    dots = alt.Chart(d).mark_point(filled=True, size=80, opacity=1, color=blocks.BLUE, stroke="white",
-                                   strokeWidth=1.5).encode(x=x, y=y, tooltip=tip)
-    last = alt.Chart(d.tail(1)).mark_text(dy=-14, fontSize=13, fontWeight="bold", color=blocks.TEXT).encode(
-        x=x, y=y, text=alt.Text("win:Q", format=".0%"))
+    layers = [half]
+    for current, color in ((False, blocks.GRAY), (True, blocks.BLUE)):
+        part = d[d.now == current]
+        if part.empty:
+            continue
+        layers += [
+            alt.Chart(part).mark_line(color=color, strokeWidth=2, interpolate="step-after").encode(
+                x=x, y=y, detail="period:N", order=alt.Order("left:Q", sort="descending")),
+            alt.Chart(part).mark_point(filled=True, size=80 if current else 50, opacity=1, color=color,
+                                       stroke="white", strokeWidth=1.5).encode(x=x, y=y, tooltip=tip)]
+    past = d[~d.now].groupby("period", sort=False).tail(1)
+    if not past.empty:                                              # name each earlier period at its end
+        layers.append(alt.Chart(past).mark_text(dx=10, align="left", fontSize=12, color=blocks.TEXT).encode(
+            x=x, y=y, text="period:N"))
+    layers.append(alt.Chart(d.tail(1)).mark_text(dy=-14, fontSize=13, fontWeight="bold", color=blocks.TEXT)
+                  .encode(x=x, y=y, text=alt.Text("win:Q", format=".0%")))
     pad = {"top": 12, "bottom": 5, "left": 5, "right": 12}
-    st.altair_chart((half + line + dots + last).properties(height=260, padding=pad)
-                    .configure_view(strokeWidth=0), width="stretch")
+    st.altair_chart(alt.layer(*layers).properties(height=260, padding=pad).configure_view(strokeWidth=0),
+                    width="stretch")
 
 
-def log(ad: live.Advisor, ms: list[live.Moment], g: live.Game) -> None:
+def log(ad: live.Advisor, states: list[live.Moment], ms: list[live.Moment], g: live.Game) -> None:
     st.subheader("Every play so far", anchor=False)
     rows = []
-    for m in reversed(ms):
+    for i in range(len(ms) - 1, -1, -1):
+        m = ms[i]
+        plays = live.scoring(states, ms[i - 1].n if i else -1, m.n)
         r = {"clock": f"{live.period_text(m.period)} {live.clock_text(m.clock)}",
              "score": f"{m.score[g.away]}–{m.score[g.home]}", "what happened": m.text,
-             "ball": nick(g.names[m.ball])}
+             "scored": points(plays, g), "ball": nick(g.names[m.ball])}
         for t in (g.away, g.home):
             r[f"best for the {nick(g.names[t])}"] = ad.table(m, t).label.iloc[0]
         rows.append(r)
     st.table(pd.DataFrame(rows), hide_index=True)
 
 
-def show(g: live.Game, ad: live.Advisor, ms: list[live.Moment], follow: str, waiting: str = "") -> None:
-    """ms: the decisions so far; the last one is now. waiting: why nobody can decide anything right now."""
+def show(g: live.Game, ad: live.Advisor, states: list[live.Moment], ms: list[live.Moment], follow: str,
+         waiting: str = "") -> None:
+    """states: every state of the game up to now; ms: the decisions so far, the last one is now. waiting: why
+    nobody can decide anything right now."""
     name = {t: nick(n) for t, n in g.names.items()}
     now, before = ms[-1], ms[-2] if len(ms) > 1 else None
     st.markdown(f"**{situation(now, g)}**")
-    st.caption(f"Last play: {now.text}. {details(now, g)}")
+    st.caption(f"{last_play(states, states[-1] if waiting else now, g)} {details(now, g)}")
     if waiting:
         st.info(waiting)
     behind = -now.margin(now.ball)
     if (behind == 1 and now.clock < TOO_LATE) or (behind == 2 and now.clock < 1.5):
-        st.warning("With this little time left, the network is too optimistic about the team with the ball. "
-                   "Down 1 with 3.5 to 5.5 seconds left, it says about 42%, but real teams won 25% of the "
-                   "time. Down 1 or 2 with under 1.5 seconds left, they won 4%.")
+        st.warning("With this little time left, read the team with the ball's chances as an upper bound. "
+                   "Down 1 with 3.5 to 5.5 seconds left, the network says about 37% if it plays its best, "
+                   "but real teams won 25% of the time. Down 1 or 2 with under 1.5 seconds left it says "
+                   "about 14%, and they won 4%. Part of the gap is better choices (a timeout, a drive to the "
+                   "rim), part is the simulator, which lets a team call a timeout at once.")
     pick = [t for t in (g.away, g.home) if follow in (BOTH, name[t])]
     if len(pick) == 2:
         for col, t in zip(st.columns(2, gap="large"), pick, strict=True):
@@ -162,7 +220,7 @@ def show(g: live.Game, ad: live.Advisor, ms: list[live.Moment], follow: str, wai
         card(ad, now, before, pick[0], name[pick[0]])
     chart_team = pick[0] if len(pick) == 1 else g.home
     timeline(ad, ms, chart_team, name[chart_team])
-    log(ad, ms, g)
+    log(ad, states, ms, g)
 
 
 def follow_menu(g: live.Game) -> str:
@@ -175,9 +233,21 @@ def today(games: list[live.Game]) -> None:
     order = {"in": 0, "pre": 1, "post": 2}
     rows = sorted(games, key=lambda g: (order.get(g.state, 3), g.start))
     st.table(pd.DataFrame([{
-        "game": matchup(g), "status": g.detail,
+        "game": matchup(g), "status": g.detail + (" · clutch" if g.clutch else ""),
         "score": "" if g.state == "pre" else f"{g.score[g.away]}–{g.score[g.home]}"} for g in rows]),
         hide_index=True)
+
+
+def hot(games: list[live.Game]) -> list[live.Game]:
+    """Games that Live now has advice for at this moment."""
+    return [g for g in games if g.state == "in" and (g.clutch or g.overtime)]
+
+
+def getting_close(games: list[live.Game]) -> None:
+    soon = [g for g in games if g.close and not g.clutch and g.id not in st.session_state.get("live_seen", [])]
+    if soon:
+        st.info("Getting close: " + ", ".join(f"{matchup(g)} ({g.detail})" for g in soon)
+                + ". Advice starts with 2:00 left if the score is within 6.")
 
 
 WAITING = {"rebound": "The shot is off. The advice returns when somebody has the ball.",
@@ -185,58 +255,112 @@ WAITING = {"rebound": "The shot is off. The advice returns when somebody has the
            "jump ball": "Jump ball. The advice returns when somebody has the ball."}
 
 
+def shape(games: list[live.Game]) -> tuple:
+    """What redraws the whole page when it changes: the clutch games to pick from, and the score, period and
+    state of the one on screen. Everything else is redrawn in place (numbers)."""
+    ss = st.session_state
+    ids = {g.id for g in games}
+    g = next((g for g in games if g.id == ss.get("live_shown")), None)
+    return (tuple(i for i in ss.get("live_seen", []) if i in ids),
+            None if g is None else (g.id, g.score[g.away], g.score[g.home], g.period, g.state))
+
+
 @st.fragment(run_every=REFRESH)
+def poll(mode: str) -> None:
+    """Asks ESPN for news every few seconds, out of sight, and keeps the answers in the session. On the
+    scoreboard, a game reaching the clutch switches the page to Live now, once per game, so that going back
+    to the scoreboard sticks."""
+    ss = st.session_state
+    inline = ss.get("poll_run") != ss.get("page_run")         # part of a run of the whole page
+    ss["poll_run"] = ss.get("page_run")
+    busy = ss.get("live_now") or mode == BOARD and ss.get("live_playing")
+    data = fetch(_scoreboard, "", REFRESH if busy else QUIET)
+    if data is None:
+        return
+    games = live.scoreboard(data)
+    seen = ss.setdefault("live_seen", [])     # stay with a game once it was in the clutch
+    seen += [g.id for g in games if (g.clutch or g.overtime) and g.id not in seen]
+    ss["live_now"] = any(g.clutch or g.close or g.overtime for g in games)
+    ss["live_playing"] = any(g.state == "in" for g in games)
+    pulled = ss.setdefault("live_pulled", [])
+    new = [g for g in hot(games) if g.id not in pulled]
+    pulled += [g.id for g in new]
+    if mode == BOARD:
+        if new:
+            ss["live_switch"] = ", ".join(matchup(g) for g in new)
+            st.rerun(scope="app")
+        return
+    shown = next((g for g in games if g.id == ss.get("live_shown")), None)
+    if shown is not None:
+        fetch(_summary, shown.id, REFRESH if shown.state == "in" else 60)
+    if not inline and shape(games) != ss.get("live_drawn"):
+        st.rerun(scope="app")
+
+
 def live_view() -> None:
-    watched = st.session_state.get("live_now", False)
-    data = fetch(_scoreboard, "", REFRESH if watched else QUIET)
+    ss = st.session_state
+    poll(LIVE)
+    data = ss.get("last_")
     if data is None:
         st.warning("ESPN's feed does not answer. Trying again every few seconds.")
+        ss["live_drawn"] = None
         return
-    if st.session_state.get("feed_down"):
+    games = live.scoreboard(data)
+    options = {g.id: g for g in games if g.id in ss.get("live_seen", [])}
+    picked, follow = None, BOTH
+    if options:
+        first = next((i for i, g in options.items() if g.clutch or g.overtime), next(iter(options)))
+        picked = first if len(options) == 1 else st.segmented_control(
+            "Game", list(options), default=first, key="live_game",
+            format_func=lambda i: matchup(options[i])) or first
+        g = options[picked]
+        if ss.get("live_shown") != picked:
+            fetch(_summary, picked, REFRESH if g.state == "in" else 60)
+        st.subheader(matchup(g), anchor=False)
+        follow = follow_menu(g)
+    ss["live_shown"] = picked
+    ss["live_drawn"] = shape(games)
+    numbers(picked, follow)
+
+
+@st.fragment(run_every=REDRAW)
+def numbers(picked: str | None, follow: str) -> None:
+    """Everything that moves with the play, redrawn in place from the last answers poll() kept. It takes a
+    fraction of a second, so nothing on the page flickers."""
+    ss = st.session_state
+    data = ss.get("last_")
+    if data is None:
+        return
+    if ss.get("feed_down"):
         st.warning("ESPN's feed stopped answering. These are the last numbers it sent.")
     games = live.scoreboard(data)
-    seen = st.session_state.setdefault("live_seen", [])     # stay with a game once it was in the clutch
-    seen += [g.id for g in games if g.clutch and g.id not in seen]
-    st.session_state["live_now"] = any(g.clutch or g.close for g in games)
-    options = {g.id: g for g in games if g.id in seen}
-    soon = [g for g in games if g.close and not g.clutch and g.id not in seen]
-    if soon:
-        st.info("Getting close: " + ", ".join(f"{matchup(g)} ({g.detail})" for g in soon)
-                + ". Advice starts with 2:00 left if the score is within 6.")
-    if not options:
-        if not soon:
+    getting_close(games)
+    if picked is None:
+        if not any(g.close for g in games):
             going = sum(g.state == "in" for g in games)
             st.info("No game is in the clutch right now"
                     + (f", but {going} {'is' if going == 1 else 'are'} being played" if going else "")
                     + ". This page checks by itself and opens the game as soon as one is: 2:00 or less left "
-                      "in the 4th quarter or overtime, with the score within 6. Meanwhile, you can replay a "
-                      "finished game from the sidebar.")
-        st.subheader("Games today", anchor=False)
-        if games:
-            today(games)
-        else:
-            st.caption("No games today.")
+                      "in the 4th quarter or overtime, with the score within 6. Meanwhile, the sidebar has "
+                      "today's scoreboard and replays of finished games.")
         return
-    first = next((i for i, g in options.items() if g.clutch), next(iter(options)))
-    picked = first if len(options) == 1 else st.segmented_control(
-        "Game", list(options), default=first, key="live_game",
-        format_func=lambda i: matchup(options[i])) or first
-    g = options[picked]
-    summary = fetch(_summary, g.id, REFRESH if g.state == "in" else 60)
-    if summary is None:
+    g = next((x for x in games if x.id == picked), None)
+    summary = ss.get(f"last_{picked}")
+    if g is None or summary is None:
         st.warning("ESPN has no play-by-play for this game yet.")
         return
-    states = live.moments(summary)
-    ms = live.decisions(states)
-    st.subheader(matchup(g), anchor=False)
+    states, ms = parsed(summary)
     if not ms:
         st.info("Waiting for the first play in the clutch.")
         return
-    follow, latest = follow_menu(g), states[-1]
-    waiting = ""
+    latest, waiting = states[-1], ""
     if g.state == "post":
         waiting = (f"Final: {nick(g.names[g.away])} {g.score[g.away]}, "
                    f"{nick(g.names[g.home])} {g.score[g.home]}.")
+    elif latest.period >= 5 and latest.clock > live.SECONDS:
+        waiting = (f"{live.period_text(latest.period)}: {nick(g.names[g.away])} {g.score[g.away]}, "
+                   f"{nick(g.names[g.home])} {g.score[g.home]}, {g.detail}. The advice starts again with "
+                   "2:00 left if the score is within 6. Until then, this is the last decision before it.")
     elif not live.in_clutch(latest.period, latest.clock, latest.margin(g.home)):
         waiting = "Not in the clutch at the moment. This is the last decision that was."
     elif latest.waiting:
@@ -246,15 +370,42 @@ def live_view() -> None:
                    "advice below may be about the previous play.")
     else:
         ms[-1] = live.catch_up(ms[-1], g)
-    show(g, advisor(g, summary), ms, follow, waiting)
+    show(g, advisor(g, summary), states, ms, follow, waiting)
     if latest.at and g.state == "in":
         ago = (datetime.now(UTC) - datetime.fromisoformat(latest.at.replace("Z", "+00:00"))).total_seconds()
         st.caption(f"The last play was logged {max(ago, 0):.0f} seconds ago.")
 
 
+# ------------------------------------------------------------------------------- scoreboard
+def board_view() -> None:
+    poll(BOARD)
+    scores()
+
+
+@st.fragment(run_every=REDRAW)
+def scores() -> None:
+    """Every game of the day, redrawn in place from the last answer poll() kept."""
+    ss = st.session_state
+    data = ss.get("last_")
+    if data is None:
+        st.warning("ESPN's feed does not answer. Trying again every few seconds.")
+        return
+    if ss.get("feed_down"):
+        st.warning("ESPN's feed stopped answering. These are the last scores it sent.")
+    games = live.scoreboard(data)
+    getting_close(games)
+    st.subheader("Today's scoreboard", anchor=False)
+    if not games:
+        st.info("No games today.")
+        return
+    today(games)
+    st.caption("When a game reaches the clutch (2:00 or less in the 4th quarter or overtime, with the score "
+               "within 6), the page switches to Live now by itself.")
+
+
 # ------------------------------------------------------------------------------- replay
 def replay_view(g: live.Game, summary: dict, playing: bool) -> None:
-    ms = live.decisions(live.moments(summary))
+    states, ms = parsed(summary)
     if not ms:
         st.info("This game was never within 6 points in the last two minutes. Pick a closer one.")
         return
@@ -265,7 +416,7 @@ def replay_view(g: live.Game, summary: dict, playing: bool) -> None:
         step = st.slider("Play", 1, len(ms), 1, key=key)
     else:
         step = 1
-    show(g, advisor(g, summary), ms[:step], follow_menu(g))
+    show(g, advisor(g, summary), states, ms[:step], follow_menu(g))
 
 
 def replay() -> None:
@@ -295,11 +446,22 @@ def replay() -> None:
     st.fragment(run_every=PLAY_SPEED if playing else None)(replay_view)(games[picked], summary, playing)
 
 
+ss = st.session_state
+ss["page_run"] = ss.get("page_run", 0) + 1     # not counting fragment reruns
+if "live_mode" not in ss:                     # open on Live now only if it has a game to show
+    data = fetch(_scoreboard, "", REFRESH)
+    ss["live_pulled"] = [g.id for g in hot(live.scoreboard(data) if data else [])]
+    ss["live_mode"] = LIVE if ss["live_pulled"] else BOARD
+if switch := ss.pop("live_switch", None):     # from poll(), on the scoreboard
+    ss["live_mode"] = LIVE
+    st.toast(f"In the clutch: {switch}.", icon=":material/sensors:")
 st.title("Live clutch games")
 with st.sidebar:
-    mode = st.radio("Show", ["Live now", "Replay a finished game"], key="live_mode")
-if mode == "Live now":
+    mode = st.radio("Show", [LIVE, BOARD, REPLAY], key="live_mode")
+if mode == LIVE:
     live_view()
+elif mode == BOARD:
+    board_view()
 else:
     replay()
 st.divider()

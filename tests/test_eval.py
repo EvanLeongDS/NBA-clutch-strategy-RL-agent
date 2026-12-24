@@ -28,7 +28,10 @@ def test_self_params_equal_to_league_change_nothing(pdict, optimal):
 def test_better_own_shooting_raises_win_probability(pdict, optimal):
     better = team.apply(pdict, {"fg2": 0.3, "fg3": 0.3, "ft": 0.0, "oreb": 0.0})
     s = Solver(Params.from_dict(pdict), "optimal", "optimal", self_params=Params.from_dict(better)).solve()
-    assert np.all(s.V >= optimal.V - 1e-9)
+    # up 1 with a second or two left, a miss can be worth a hair more than a make: the clock runs out while
+    # the rebound is fought for
+    assert np.all(s.V >= optimal.V - 1e-4)
+    assert (s.V >= optimal.V - 1e-9).mean() > 0.999
     assert s.value(60, 0, True) > optimal.value(60, 0, True) + 0.01
     # the opponent's rates are unchanged: a team that never gets the ball again gains nothing
     assert s.value(1, 0, False) == pytest.approx(optimal.value(1, 0, False), abs=1e-6)
@@ -72,6 +75,7 @@ def test_decision_scoring(optimal):
     d = pd.DataFrame({
         "game_id": ["g"] * 4, "season": ["2024-25"] * 4, "season_type": ["Regular Season"] * 4,
         "t": [t] * 4, "m": [m] * 4, "ftg_off": [0] * 4, "ftg_def": [0] * 4,
+        "start_clock": [t + 0.5] * 4, "end_clock": [t - 8.0] * 4, "margin_start": [m] * 4,
         "offense_team_id": [1] * 4, "defense_team_id": [2] * 4,
         "def_action": ["defend", "defend", "defend", "foul_up3"],
         "off_action": ["shoot3", "shoot2", "turnover", None],
@@ -92,3 +96,16 @@ def test_decision_scoring(optimal):
     lr = decisions.long_regrets(sc)
     assert len(lr) == 4 + 2
     assert set(lr[lr.side == "defense"].margin) == {3} and set(lr[lr.side == "offense"].margin) == {-3}
+
+
+def test_calibration_intervals():
+    from clutch.eval import calibration
+    x = calibration._interval(pd.DataFrame({"n": [100, 100], "actual": [0.5, 0.5], "predicted": [0.5, 0.65]}))
+    assert x.lo[0] == pytest.approx(0.404, abs=0.002) and x.hi[0] == pytest.approx(0.596, abs=0.002)
+    assert x.inside.tolist() == [True, False] and x.gap[1] == pytest.approx(0.15)
+    assert calibration.logloss([0.5, 0.5], [1, 0]) == pytest.approx(np.log(2))
+    d = pd.DataFrame({"score": ["tied"] * 4 + ["up 1-3"] * 2, "time": ["1-5 s"] * 6,
+                      "win": [1, 0, 1, 0, 1, 1], "p": [0.5] * 4 + [0.9] * 2})
+    c = calibration.cells(d, "p").set_index("score")
+    assert c.n.to_dict() == {"tied": 4, "up 1-3": 2}
+    assert c.actual["tied"] == 0.5 and c.predicted["up 1-3"] == 0.9

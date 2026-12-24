@@ -286,8 +286,12 @@ gain as an upper bound.
 
 - **Phase 1 overstated its own gain.** On these same games its policy is worth {v1_wins:.2f} wins in the \
 Phase 1 simulator and {phase1:.2f} here. Most of the drop comes when the team is behind ({behind:.1f} points \
-of win probability, against {ahead:.1f} when ahead). The likely reason: there, a team that wanted a 2 or a 3 \
-got it at the normal pace, and here it has to spend time finding it.
+of win probability, against {ahead:.1f} when ahead). The two simulators fit the real games equally well, \
+and a shot takes as long to get off in both. They differ in what the shot is worth: league make rates in \
+Phase 1, shot locations in Phase 2. Down 2 with 15 to 35 seconds left, for example, Phase 1 rates a 2 and \
+a 3 about even and Phase 2 prefers the 3 by 1 to 2 points, so the Phase 1 policy's 2s cost it here. Real \
+games are too few to settle calls that close, so the size of either simulator's gains could be off by about \
+a factor of two.
 - **The richer menu** is where Phase 2 pays off. Instead of "a 2", the agent can ask for a shot at the \
 rim, and does on {rim:.0f}% of its possessions. It can also call timeout, and choose whom to foul.
 - **The lineups** change little. The ratings of players who finish games are closer together than their \

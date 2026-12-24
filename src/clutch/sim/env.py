@@ -148,7 +148,27 @@ class Env:
         m_off = m if p == 0 else -m
         if m_off > 0:
             return self._chase(t, m, p, fs, fo, m_off)
-        return self._fouled(max(t - self._draw(self.c_foul[bisect_left(self.foul_t, t)]), 0), m, p, fs, fo)
+        foul = max(t - self._draw(self.c_foul[bisect_left(self.foul_t, t)]), 0)
+        if self.rng.random() >= self.p.p_noshot[t]:                      # it has to come before the shot
+            a = self.rng.choices(range(4), weights=self.pol_off[t][max(-M, min(M, m_off)) + M][:4])[0]
+            shot = self._when(t, m_off, a)
+            if shot > foul or shot == foul and self.rng.random() < 0.5:
+                return self._shot(shot, m, p, fs, fo, 2 + a % 2, self._tempo(t, a))
+        return self._fouled(foul, m, p, fs, fo)
+
+    def _when(self, t, m_off, a) -> int:
+        """Seconds left when the shot of choice a goes up."""
+        if a in (0, 1):                      # normal pace
+            return max(t - self._draw(self.c_norm[a][bisect_left(self.pace_t, t)][
+                bisect_left(self.pace_m, m_off)]), 0)
+        if t < CHASE_OFF:                    # hold for the last shot: shoot with u < t left
+            probs = list(self.p.hold_off_u[: min(len(self.p.hold_off_u), t)])
+            return self.rng.choices(range(len(probs)), weights=probs)[0] if sum(probs) > 0 else t - 1
+        return max(t - self._draw(self.c_hold_on[0 if t > HOLD_T else 2 if m_off > 0 else 1]), 0)
+
+    @staticmethod
+    def _tempo(t, a) -> str:
+        return f"rush{t}" if t <= RUSH else "normal" if a in (0, 1) else "late"
 
     def _chase(self, t, m, p, fs, fo, m_off):
         """The defense goes after a leader: a foul, a steal or a layup, whichever comes first."""
@@ -188,17 +208,7 @@ class Env:
             return (max(t - self._draw(self.c_to[sc_off]), 0), m, 1 - p, fs, fo)
         if self.rng.random() < P.p_noshot[t]:   # no shot gets off before the buzzer
             return (0, m, p, fs, fo)
-        v = 2 if a in (0, 2) else 3
-        if a in (0, 1):                      # normal pace
-            cell = self.c_norm[v - 2][bisect_left(self.pace_t, t)][bisect_left(self.pace_m, m_off)]
-            ts = max(t - self._draw(cell), 0)
-        elif sc_off:                         # hold for the last shot: shoot with u < t left
-            probs = list(P.hold_off_u[: min(len(P.hold_off_u), t)])
-            ts = self.rng.choices(range(len(probs)), weights=probs)[0] if sum(probs) > 0 else t - 1
-        else:                                # hold with the shot clock on
-            ts = max(t - self._draw(self.c_hold_on[0 if t > HOLD_T else 2 if m_off > 0 else 1]), 0)
-        tempo = f"rush{t}" if t <= RUSH else "normal" if a in (0, 1) else "late"
-        return self._shot(ts, m, p, fs, fo, v, tempo)
+        return self._shot(self._when(t, m_off, a), m, p, fs, fo, 2 + a % 2, self._tempo(t, a))
 
     def _shot(self, ts, m, p, fs, fo, v, tempo):
         P, s = self.p, self._sign(p)

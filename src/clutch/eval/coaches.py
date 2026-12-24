@@ -5,19 +5,15 @@
 
 Every labeled decision (eval/decisions.py) is scored against the best action in the same state. Next to
 what the choice gave up stands what the average coach gives up in that state, so nobody is marked down for
-facing harder situations. Four things differ from eval/compare.py, to be fair to single coaches:
+facing harder situations. Three things differ from eval/compare.py, to be fair to single coaches:
   - A defense that is tied or ahead late and uses its foul to give is credited with fouling. The labels only
     look for deliberate fouls by teams that are behind or up 3, so it would count as having defended.
   - A possession that starts with 3 seconds or less is not scored: there is no time to choose. Most shots are
     3s whatever the score (53 to 70% when tied or down 1 or 2, against about 40% from 4 seconds on), and a
     defense up 3 fouls 1, 8 and 16% of the time with 1, 2 and 3 seconds left, against 31% with 4.
   - A team that is ahead with the shot clock off and shoots is compared with keeping the ball from that second
-    on. The model's own alternative, running out the clock, is only there if the defense does not foul, and
-    it fouls about 80% of the time. The model also prices the shot at the usual pace, not when it was taken.
-  - A team that is behind with the shot clock off has to foul: otherwise the clock runs out. The model rates
-    defending higher, because the teams that "defended" mostly got a steal or an early shot before they could
-    foul. So here the leader is taken to hold the ball unless fouled, and not fouling is only scored once the
-    possession has lasted WAITED seconds (75% of the fouls come within 4).
+    on, at the rate such shots go in (LATE_SHOTS): nearly always for a dunk, 2 times in 3 for a layup when up
+    1 or 2. In the simulator these shots are something that happens during a chase, not a choice.
 The season being played is included, scored by the model fit on the completed ones.
 Needs no database. The ranking itself is computed in app/coaching.py, from these files.
 """
@@ -34,13 +30,17 @@ import pandas as pd
 from clutch import config
 from clutch.eval import decisions
 from clutch.features import coaches, labels
-from clutch.sim.model import M, Params, Solver
+from clutch.sim.model import CHASE_T, M, Params, Solver, chase_weights
 
 log = logging.getLogger(__name__)
 P, APP_DATA = config.PROCESSED_DIR, config.REPO_ROOT / "app" / "data"
 REG = "Regular Season"
 FORCED = 3                    # seconds: too little time to choose a shot
-WAITED = 8                    # seconds without a foul: the trailing team chose not to
+# shots by leaders with the shot clock off and 4+ seconds left, 2016-17 to 2025-26 (tests/test_coaches.py
+# recounts them): lead -> {kind: (share of these shots, P(fouled on the shot), make rate if not fouled)}
+LATE_SHOTS = {
+    "1-2": {"dunk": (0.45, 0.0, 1.00), "layup": (0.52, 0.32, 0.67), "jumper": (0.03, 0.0, 0.40)},
+    "3+": {"dunk": (0.54, 0.0, 0.97), "layup": (0.40, 0.32, 0.85), "jumper": (0.06, 0.0, 0.40)}}
 
 
 def used_foul_to_give(d: pd.DataFrame) -> tuple[pd.Series, pd.Series]:
@@ -51,58 +51,75 @@ def used_foul_to_give(d: pd.DataFrame) -> tuple[pd.Series, pd.Series]:
                    & (d.first_def_foul_ftg.fillna(0) > 0))
 
 
-def chasing(d: pd.DataFrame) -> pd.Series:
-    """The defense is behind and the shot clock is off."""
-    return (d.m > 0) & (d.t < 24)
-
-
-def undecided(d: pd.DataFrame) -> pd.Series:
-    """The possession was over before a trailing defense could foul, so it cannot be told what it chose."""
-    lasted = d.start_clock - d.end_clock
-    return chasing(d) & (d.def_action == "defend") & (lasted < np.minimum(WAITED, d.start_clock - 0.5))
-
-
 def protecting(d: pd.DataFrame) -> np.ndarray:
     """The offense is ahead and the shot clock is off, so it never has to shoot."""
-    return ((d.m > 0) & (d.t < 24)).to_numpy()
+    return labels.chase_state(d.t, d.m)
 
 
-def early_shot_cost(s: Solver, u, late, three, m, fo, fd) -> np.ndarray:
+def shot_kinds(d: pd.DataFrame, suffix: str = "") -> pd.Series:
+    """dunk, layup or jumper, for the first shot of every possession where the leader did not have to shoot.
+    A 2 that drew a foul has no shot in the play-by-play: a layup, like most of them."""
+    kind = pd.Series(pd.NA, d.index, "string")
+    x = d[protecting(d) & d.off_action.isin(["shoot2", "shoot3", "hold"])]
+    e = pd.read_parquet(P / f"events{suffix}.parquet",
+                        columns=["game_id", "poss_num", "clock", "subtype", "shot_distance"],
+                        filters=[("etype", "=", "fg"), ("game_id", "in", list(x.game_id.unique()))])
+    e = e.drop_duplicates(["game_id", "poss_num", "clock"]).rename(columns={"clock": "first_attempt_clock"})
+    y = x.reset_index().merge(e, how="left", on=["game_id", "poss_num", "first_attempt_clock"])
+    three = (y.first_attempt_value == 3).to_numpy()
+    kind[y["index"]] = np.select([y.subtype.str.contains("Dunk", na=False), three | (y.shot_distance > 5)],
+                                 ["dunk", "jumper"], "layup")
+    return kind
+
+
+def leader_shot(s: Solver, u, kind: str, m, fo, fd) -> np.ndarray:
+    """Win probability of a leader that shoots with u seconds left. u, m, fo, fd: arrays."""
+    big = m >= 3
+    q, f = (np.where(big, *(LATE_SHOTS[g][kind][i] for g in ("3+", "1-2"))) for i in (1, 2))
+    after = lambda k, fd: s.V[u, M + m + k, 1, fo, fd]                                      # noqa: E731
+    left, ft, o = np.maximum(u - 2, 0), s.p.ft_pct, s.p.oreb[2]
+    miss = o * s.V[left, M + m, 0, fo, fd] + (1 - o) * s.V[left, M + m, 1, fo, fd]
+    line = (1 - ft) ** 2 * after(0, 0) + 2 * ft * (1 - ft) * after(1, 0) + ft ** 2 * after(2, 0)
+    return q * line + (1 - q) * (f * after(2, fd) + (1 - f) * miss)
+
+
+def early_shot_cost(s: Solver, u, kind: str, m, fo, fd) -> np.ndarray:
     """Win probability lost by shooting with u seconds left instead of keeping the ball, which usually means
-    being fouled. `late`: the shot ends a hold."""
-    return np.maximum(s.V[u, M + m, 0, fo, fd] - s.R[u, late, three, M + m, 0, fo, fd], 0.0)
+    being fouled."""
+    return np.maximum(s.V[u, M + m, 0, fo, fd] - leader_shot(s, u, kind, m, fo, fd), 0.0)
 
 
-def usual_shot_cost(d: pd.DataFrame, s: Solver) -> np.ndarray:
-    """early_shot_cost of shoot2, shoot3, hold2 and hold3 at the usual pace: one row per decision."""
-    p, m = s.p, d.m.to_numpy()[:, None]
-    t, fo, fd = (d[c].to_numpy().astype(int)[:, None] for c in ("t", "ftg_off", "ftg_def"))
-    out = []
-    for three, v in enumerate((2, 3)):
-        w = p.dur_norm[v][1]
-        out.append(early_shot_cost(s, np.maximum(t - np.arange(len(w)), 0), 0, three, m, fo, fd) @ w)
-    u = np.arange(len(p.hold_off_u))
-    w = np.where(u < t, p.hold_off_u, 0.0)
-    w = w / np.maximum(w.sum(1, keepdims=True), 1e-12)
-    out += [(early_shot_cost(s, np.minimum(u, t), 1, three, m, fo, fd) * w).sum(1) for three in (0, 1)]
-    return np.stack(out, 1)
+def usual_shot_cost(s: Solver, t: int, m: int, fo: int, fd: int) -> float:
+    """What the average leader gives up here by shooting early: how often the simulator's chases end in a
+    shot, second by second, times the cost, among possessions where it was not fouled first."""
+    w, out = chase_weights(s.p.chase[np.searchsorted(CHASE_T, t), int(m >= 4)], t)
+    n = w.shape[1] - 1
+    u, chased = np.maximum(t - np.arange(1, n + 1), 0), s.p.policy_def[t, M + m, fd]
+    kinds = LATE_SHOTS["3+" if m >= 3 else "1-2"]
+    z = np.full(n, m), np.full(n, fo), np.full(n, fd)
+    cost = sum(share * early_shot_cost(s, u, k, *z) for k, (share, _, _) in kinds.items())
+    shot = chased * w[2, 1:]
+    return float(shot @ cost / (shot.sum() + chased * out + 1 - chased))
 
 
 def score_protecting(x: pd.DataFrame, average: np.ndarray, s: Solver) -> np.ndarray:
-    """Rescore the offense's choices when it is ahead with the shot clock off. Changes x, returns average."""
-    i = np.flatnonzero(protecting(x) & x.off_scored.to_numpy())
-    y = x.iloc[i]
-    usual, choice = usual_shot_cost(y, s), y.off_actual.astype(str)
-    pi = s.p.policy_off[y.t.to_numpy(), M + y.m.to_numpy()]
-    average = average.copy()
-    average[i] = (usual * pi[:, :4]).sum(1) / pi.sum(1)
-    shot = (choice != "run_out").to_numpy()
-    u = np.clip(np.floor(y.first_attempt_clock.fillna(0)), 0, y.t).to_numpy().astype(int)
-    cost = early_shot_cost(s, u, choice.str.startswith("hold").to_numpy().astype(int),
-                           choice.str.endswith("3").to_numpy().astype(int), y.m.to_numpy(),
-                           y.ftg_off.to_numpy().astype(int), y.ftg_def.to_numpy().astype(int))
-    for col, value in (("off_best", "run_out"), ("off_gap", usual[:, :2].min(1)),
-                       ("off_regret", np.where(shot, cost, 0.0))):
+    """Score the offense's choices when it is ahead with the shot clock off. Changes x, returns average."""
+    shot = x.off_action.isin(["shoot2", "shoot3", "hold"])
+    i = np.flatnonzero(protecting(x) & (shot | (x.off_action == "run_out_clock")))
+    y, average = x.iloc[i], average.copy()
+    t, m, fo, fd = (y[c].to_numpy().astype(int) for c in ("t", "m", "ftg_off", "ftg_def"))
+    states = np.stack([t, m, fo, fd], 1)
+    each, back = np.unique(states, axis=0, return_inverse=True)
+    average[i] = np.array([usual_shot_cost(s, *map(int, k)) for k in each])[back.ravel()] if len(i) else 0.0
+    u = np.clip(np.floor(y.first_attempt_clock.fillna(0)), 0, t).to_numpy().astype(int)
+    kind = y.shot_kind if "shot_kind" in y else pd.Series("layup", y.index)
+    cost = np.zeros(len(y))
+    for k in ("dunk", "layup", "jumper"):
+        j = (shot.iloc[i] & (kind == k)).to_numpy(dtype=bool)
+        cost[j] = early_shot_cost(s, u[j], k, m[j], fo[j], fd[j])
+    actual = np.where(shot.iloc[i], np.where(y.first_attempt_value == 3, "shoot3", "shoot2"), "run_out")
+    for col, value in (("off_scored", True), ("off_actual", actual), ("off_gap", cost), ("off_regret", cost),
+                       ("off_best", np.where(cost > 0, "run_out", actual))):
         x.iloc[i, x.columns.get_loc(col)] = value
     return average
 
@@ -119,8 +136,6 @@ def average_regret(d: pd.DataFrame, s: Solver) -> tuple[np.ndarray, np.ndarray]:
     qd, qf = s.Q_defend[t, M - m, 1, fd, fo], s.Q_foul[t, M - m, 1, fd, fo]
     could, did = used_foul_to_give(d)
     foul = np.where(could, did.sum() / max(could.sum(), 1), s.p.policy_def[t, M + m, fd])
-    late = chasing(d) & ~undecided(d) & (d.t > FORCED)
-    foul = np.where(chasing(d), (d.def_action[late] != "defend").mean() if late.any() else 1.0, foul)
     return off, np.maximum(qd, qf) - (foul * qf + (1 - foul) * qd)
 
 
@@ -131,7 +146,7 @@ def score(d: pd.DataFrame, s: Solver) -> pd.DataFrame:
     off, time = score_protecting(x, off, s), x.t > FORCED
     x["ftg"] = x.ftg_def                                    # the defense has a foul to give
     same, keep = ["game_id", "season", "season_type", "t", "ftg"], x.off_scored & time
-    seen = time & ~undecided(x)
+    seen = time & x.def_scored
     a, b = x[keep], x[seen]
     return pd.concat([
         a[same].assign(ball=True, team_id=a.offense_team_id, m=a.m, choice=a.off_actual, best=a.off_best,
@@ -157,19 +172,10 @@ def close_games(d: pd.DataFrame, e: pd.DataFrame, coach: Solver) -> pd.DataFrame
     return x
 
 
-def hold_when_ahead(policy: np.ndarray) -> np.ndarray:
-    """The offense's habits, but a leader who is not fouled with the shot clock off runs out the clock."""
-    policy = policy.copy()
-    policy[:24, M + 1:] = np.eye(policy.shape[2])[-1]
-    return policy
-
-
 def solvers() -> tuple[Solver, Solver]:
     """(scores the decisions, two average coaches)."""
-    load = lambda: Params.from_dict(json.loads((P / "sim_params_full.json").read_text()))   # noqa: E731
-    p = load()
-    p.policy_off = hold_when_ahead(p.policy_off)
-    return Solver(p).solve(), Solver(load(), "coach", "coach").solve()
+    p = Params.from_dict(json.loads((P / "sim_params_full.json").read_text()))
+    return Solver(p).solve(), Solver(p, "coach", "coach").solve()
 
 
 def collect(model=None) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -177,7 +183,11 @@ def collect(model=None) -> tuple[pd.DataFrame, pd.DataFrame]:
     instead of the Phase 1 solution."""
     best, coach = solvers()
     best = model or best
-    parts = [labels.load(x) for x in ("", "_current") if (P / f"possessions{x}.parquet").exists()]
+    parts = []
+    for suffix in ("", "_current"):
+        if (P / f"possessions{suffix}.parquet").exists():
+            p, e = labels.load(suffix)
+            parts.append((p.assign(shot_kind=shot_kinds(p, suffix)), e))
     d = pd.concat([score(p, best) for p, _ in parts], ignore_index=True)
     g = pd.concat([close_games(p, e, coach) for p, e in parts], ignore_index=True)
     who = coaches.by_game()[["game_id", "team_id", "game_date", "coach"]]
