@@ -14,7 +14,33 @@ from pathlib import Path
 
 import streamlit as st
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+APP = Path(__file__).resolve().parent
+sys.path.insert(0, str(APP))
+
+
+@st.cache_resource(show_spinner=False)
+def _imported() -> dict:
+    """Once per server: the app's own files as they were when its modules were imported from them."""
+    return {}
+
+
+def stay_in_step() -> None:
+    """Import look.py, blocks.py and the app's other modules again once their files change. Streamlit
+    Community Cloud pulls a push into the running server and runs the pages from their new files, but keeps
+    the modules they import as they were: a page calling something new in look.py failed until a reboot.
+    With nothing recorded yet (a new server, or this code changed) every one is imported again, to be safe."""
+    now = {p.name: (s.st_mtime_ns, s.st_size) for p in APP.glob("*.py") for s in [p.stat()]}
+    then = _imported()
+    if then != now:
+        for name, module in list(sys.modules.items()):
+            path = getattr(module, "__file__", None)
+            if name != "__main__" and path and Path(path).resolve().parent == APP:
+                del sys.modules[name]                # the next import reads the new file
+        then.clear()
+        then.update(now)
+
+
+stay_in_step()                                   # before the imports below, so they get the new files too
 import look  # noqa: E402
 import refresh  # noqa: E402
 
