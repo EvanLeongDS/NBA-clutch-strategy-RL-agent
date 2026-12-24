@@ -81,9 +81,9 @@ with st.container(horizontal=True, gap="large", key="hero"):   # wraps on narrow
     st.metric("Best action", rec["label"], width="content")
     st.metric("Win probability, playing optimally", f"{v_opt:.1%}", width="content")
     st.metric("Win probability, playing like real coaches", f"{v_coach:.1%}", width="content",
-              delta=f"{100 * (v_coach - v_opt):+.1f} pp", delta_color="normal")
+              delta=f"{100 * (v_coach - v_opt):+.1f}%", delta_color="normal")
 if rec["near_tie"]:
-    st.info(f"Near tie: the best two options are within {100 * rec['gap']:.2f} percentage points. "
+    st.info(f"Near tie: the best two options are within {100 * rec['gap']:.2f}% of each other. "
             "The choice matters little here.")
 
 left, right = st.columns(2, gap="medium")
@@ -102,7 +102,7 @@ with left:
                alt.Tooltip("win_pct:Q", title="Win %", format=".1f"),
                alt.Tooltip("lo_pct:Q", title="95% band from", format=".1f"),
                alt.Tooltip("hi_pct:Q", title="95% band to", format=".1f"),
-               alt.Tooltip("behind_pp:Q", title="Behind best (pp)", format=".2f"),
+               alt.Tooltip("behind_pp:Q", title="Behind best (%)", format=".2f"),
                alt.Tooltip("p_best_pct:Q", title="Refits where best (%)", format=".0f")]
     # Start the bars at the left edge of the zoomed x-axis (x2), not at 0: bars that run past the plot
     # break the fit-to-width layout, which then cuts off the action names and the axis title.
@@ -125,7 +125,7 @@ with left:
     with st.expander("Table"):
         st.dataframe(v[["label", "win_pct", "lo_pct", "hi_pct", "behind_pp", "p_best_pct"]].rename(columns={
             "label": "action", "win_pct": "win %", "lo_pct": "95% from", "hi_pct": "95% to",
-            "behind_pp": "behind best (pp)", "p_best_pct": "refits where best (%)"}).round(2),
+            "behind_pp": "behind best (%)", "p_best_pct": "refits where best (%)"}).round(2),
             hide_index=True, width="stretch")
 
 with right:

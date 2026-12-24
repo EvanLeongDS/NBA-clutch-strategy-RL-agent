@@ -206,3 +206,13 @@ def test_coach_rankings_with_little_data():
     assert not a.exception and "Lower the minimum" in a.info[0].value
     a.slider[0].set_value(10).run()
     assert not a.exception and len(a.dataframe[0].value) > 3
+
+
+def test_how_it_works_comes_last_and_explains_every_step():
+    pages = re.findall(r'st\.Page\("([^"]+)"', (APP / "dashboard.py").read_text(encoding="utf-8"))
+    assert pages[-1] == "how_it_works.py" and all((APP / p).exists() for p in pages)
+    a = page("how_it_works.py")
+    assert not a.exception and a.title[0].value == "How it works"
+    assert [h.value.split(". ")[0] for h in a.header] == [str(i) for i in range(1, 8)]
+    text = " ".join(m.value for m in a.markdown)
+    assert all(w in text for w in ("backward induction", "Q-learning", "Double DQN", "empirical Bayes"))

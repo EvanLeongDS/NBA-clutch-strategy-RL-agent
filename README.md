@@ -376,8 +376,9 @@ src/clutch/eval/     validation gates, optimal-policy report, policy comparisons
                      decision scores of teams and coaches
 src/clutch/audit.py  label audit
 src/clutch/update.py this season's games, rosters and injuries for the dashboard
-app/                 Streamlit dashboard: live games, by lineup, by team, team report, coach rankings (reads
-                     app/data/, and ESPN's feed for live games and to keep ratings current), Dockerfile
+app/                 Streamlit dashboard: live games, by lineup, by team, team report, coach rankings, how it
+                     works (reads app/data/, and ESPN's feed for live games and to keep ratings current),
+                     Dockerfile
 sql/                 schema, staging views, marts
 results/             reports and figures (RESULTS.md is the summary)
 infra/               Azure Bicep (data platform, dashboard hosting, Azure ML), training and sweep jobs, setup guide

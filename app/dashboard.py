@@ -2,9 +2,9 @@
 
     streamlit run app/dashboard.py
 
-Five pages: what to do in the games being played right now (the Phase 2 network), the same for any real
+Six pages: what to do in the games being played right now (the Phase 2 network), the same for any real
 lineups, what to do for the league or any team (the Phase 1 exact tables, with bootstrap bands), how every
-team really plays and decides in the last two minutes, and a ranking of the coaches.
+team really plays and decides in the last two minutes, a ranking of the coaches, and how it all works.
 """
 
 from __future__ import annotations
@@ -39,4 +39,5 @@ st.navigation([
     st.Page("league.py", title="By team", icon=":material/bar_chart:"),
     st.Page("team_report.py", title="Team report", icon=":material/assignment:"),
     st.Page("coach_rankings.py", title="Coach rankings", icon=":material/leaderboard:"),
+    st.Page("how_it_works.py", title="How it works", icon=":material/menu_book:"),
 ]).run()

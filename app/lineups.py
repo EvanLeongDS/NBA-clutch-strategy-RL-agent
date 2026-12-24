@@ -161,7 +161,7 @@ shades = [our_color, look.mix(our_color, look.WHITE, 0.62)]          # the best 
 x_lo, x_hi = max(0.0, v.win_pct.min() - 2), min(100.0, v.win_pct.max() + 2)
 y = alt.Y("label:N", sort=None, title=None, axis=alt.Axis(labelLimit=320))
 tip = [alt.Tooltip("label:N", title="Action"), alt.Tooltip("win_pct:Q", title="Win %", format=".1f"),
-       alt.Tooltip("behind:Q", title="Behind best (pp)", format=".1f")]
+       alt.Tooltip("behind:Q", title="Behind best (%)", format=".1f")]
 # bars start at the left edge of the zoomed axis (x2): see league.py
 bars = alt.Chart(v).mark_bar(cornerRadiusEnd=4, height=16).encode(
     x=alt.X("win_pct:Q", title="win probability (%)", scale=alt.Scale(domain=[x_lo, x_hi], nice=False),
